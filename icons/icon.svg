@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset="1" stop-color="#000" stop-opacity=".08"/></linearGradient></defs><rect width="512" height="512" fill="#1c2b5a"/><rect width="512" height="512" fill="url(#g)"/>
+<circle cx="90" cy="90" r="5" fill="#fff"/><circle cx="430" cy="130" r="6" fill="#fff"/><circle cx="110" cy="400" r="4" fill="#fff"/><circle cx="420" cy="430" r="5" fill="#fff"/>
+<g transform="rotate(35 256 256)"><path d="M256 60 Q326 140 316 300 H196 Q186 140 256 60Z" fill="#f5f7ff"/>
+<circle cx="256" cy="180" r="34" fill="#2f6fe0" stroke="#c9d6ff" stroke-width="8"/>
+<path d="M196 260 L140 340 L196 320Z" fill="#ff5d5d"/><path d="M316 260 L372 340 L316 320Z" fill="#ff5d5d"/>
+<path d="M216 300 H296 L256 400Z" fill="#ffb02e"/></g>
+<circle cx="115" cy="300" r="34" fill="#ffc933" stroke="#e8a500" stroke-width="6"/><text x="115" y="314" font-size="40" font-weight="800" text-anchor="middle" fill="#b57b00" font-family="Arial">£</text></svg>
