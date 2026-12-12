@@ -14,7 +14,8 @@ import {
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
-import { firebaseConfig, vapidKey } from "./firebase-config.js";
+import { firebaseConfig, vapidKey } from "./firebase-config.js?v=5";
+const VERSION = "v5 (notification errors)";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -202,7 +203,7 @@ async function registerPush(S, asked){
       if (await Notification.requestPermission() !== "granted") { render(); return false; }
     }
     step = "service worker";
-    const reg = await navigator.serviceWorker.register("sw.js");
+    const reg = await navigator.serviceWorker.register("sw.js?v=5", {updateViaCache: "none"});
     await navigator.serviceWorker.ready;
     step = "push token";
     const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
@@ -235,7 +236,7 @@ async function enablePush(S){
     console.warn("Push", e);
     // Show the real reason on screen so it can be diagnosed.
     pushState.error = `Step "${e.step || "start"}" failed: ${e.code || e.name || "error"} - ${e.message || e}`;
-    toast("Could not turn on notifications.", true);
+    toast("Could not turn on notifications: " + pushState.error, true);
   }
   render();
 }
@@ -262,7 +263,7 @@ function toast(msg, bad){
   t.textContent = msg;
   t.className = "toast show" + (bad ? " bad" : "");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { t.className = "toast" + (bad ? " bad" : ""); }, 2800);
+  toast._t = setTimeout(() => { t.className = "toast" + (bad ? " bad" : ""); }, bad ? 9000 : 2800);
 }
 const reportErr = e => toast(e && e.code === "permission-denied" ? "Not allowed." : "Could not save. Check the connection.", true);
 
@@ -414,6 +415,7 @@ function drawChild(){
   $("#childHist").innerHTML = hist.length ? histRows(hist) : `<div class="empty">No money yet.</div>`;
   sync.textContent = navigator.onLine ? "" : "Offline. Anything you send will go through when the internet is back.";
   $("#childPush").innerHTML = pushCard(childS, "reminders when jobs are due");
+  $("#childVer").textContent = "Version " + VERSION;
 }
 
 function submitDone(chore, photo){
@@ -547,7 +549,8 @@ function settingsTab(d, unlinked){
     <h2>Notifications</h2>
     ${childS.user ? `<div class="card"><p class="muted">Approval alerts are set up on your own phone, not on the child's iPad. Open Chore Bank on your phone, sign in, and turn them on in Settings.</p></div>` : (pushCard(parentS, "an alert when a chore needs approving") || `<div class="card"><p class="muted">Notifications are not available yet.</p></div>`)}
     <h2>This device</h2>
-    <div class="card">${device}</div>`;
+    <div class="card">${device}</div>
+    <div class="sync">Version ${VERSION}</div>`;
 }
 
 /* ---------- Modal ---------- */
