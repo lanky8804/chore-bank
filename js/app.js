@@ -180,7 +180,7 @@ function startParent(){
 /* ---------- Push notifications ----------
    The child's iPad registers as "child" (reminders). A parent's own phone registers as "parent" (approvals).
    A parent signed in on the child's iPad is never registered, so the iPad only ever gets child reminders. */
-const pushState = {supported: false, token: null, busy: false};
+const pushState = {supported: false, token: null, busy: false, error: ""};
 const isStandalone = () => window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 async function initPush(){
   try {
@@ -195,16 +195,26 @@ async function registerPush(S, asked){
   const role = pushRole(S);
   if (!pushState.supported || !role || !S.user) return false;
   if (Notification.permission === "denied") return false;
-  if (Notification.permission !== "granted") {
-    if (!asked) return false;
-    if (await Notification.requestPermission() !== "granted") { render(); return false; }
+  let step = "permission";
+  try {
+    if (Notification.permission !== "granted") {
+      if (!asked) return false;
+      if (await Notification.requestPermission() !== "granted") { render(); return false; }
+    }
+    step = "service worker";
+    const reg = await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    step = "push token";
+    const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
+    if (!token) throw new Error("No token returned");
+    step = "saving";
+    await setDoc(doc(S.db, "devices", token), {token, role, uid: S.user.uid, updatedAt: serverTimestamp()});
+    pushState.token = token;
+  } catch (e) {
+    e.step = step;
+    throw e;
   }
-  const reg = await navigator.serviceWorker.register("sw.js");
-  await navigator.serviceWorker.ready;
-  const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
-  if (!token) return false;
-  await setDoc(doc(S.db, "devices", token), {token, role, uid: S.user.uid, updatedAt: serverTimestamp()});
-  pushState.token = token;
+  pushState.error = "";
   localStorage.setItem("cb-push-" + role, "1");
   return true;
 }
@@ -221,7 +231,12 @@ async function enablePush(S){
   try {
     const ok = await registerPush(S, true);
     toast(ok ? "Notifications are on" : "Notifications were not allowed", !ok);
-  } catch (e) { console.warn("Push", e); toast("Could not turn on notifications.", true); }
+  } catch (e) {
+    console.warn("Push", e);
+    // Show the real reason on screen so it can be diagnosed.
+    pushState.error = `Step "${e.step || "start"}" failed: ${e.code || e.name || "error"} - ${e.message || e}`;
+    toast("Could not turn on notifications.", true);
+  }
   render();
 }
 function pushCard(S, who){
@@ -230,7 +245,7 @@ function pushCard(S, who){
   if (Notification.permission === "denied") return `<div class="card"><b>🔔 Notifications are blocked</b><p class="muted">Turn them on in Settings → Notifications → Chore Bank on this device.</p></div>`;
   const role = S === childS ? "child" : "parent";
   if (pushOn(role)) return `<div class="card"><b>🔔 Notifications are on</b><p class="muted">This device will get ${who}.</p></div>`;
-  return `<div class="card"><b>🔔 Get ${who}</b><p class="muted">Tap the button, then choose Allow.</p><button class="primary" data-act="${role === "child" ? "enablePushChild" : "enablePushParent"}">Turn on notifications</button></div>`;
+  return `<div class="card"><b>🔔 Get ${who}</b><p class="muted">Tap the button, then choose Allow.</p><button class="primary" data-act="${role === "child" ? "enablePushChild" : "enablePushParent"}">Turn on notifications</button>${pushState.error ? `<p class="bad" style="word-break:break-word">${esc(pushState.error)}</p>` : ""}</div>`;
 }
 
 /* ---------- App state ---------- */

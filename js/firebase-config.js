@@ -3,6 +3,7 @@ export const firebaseConfig = {
   apiKey: "AIzaSyBSWvuu6g4wUSkY51vSGC49yPD-Dcp2sLM",
   authDomain: "chore-bank-d1089.firebaseapp.com",
   projectId: "chore-bank-d1089",
+  messagingSenderId: "245945014172",
   appId: "1:245945014172:web:1aabaab66482deb6a99a59"
 };
 
