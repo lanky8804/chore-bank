@@ -5,7 +5,7 @@
 // The real protection is in firestore.rules, not in this file.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
 import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence,
+  initializeAuth, indexedDBLocalPersistence, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence,
   browserLocalPersistence, browserSessionPersistence, connectAuthEmulator
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js";
 import {
@@ -93,7 +93,8 @@ const useEmulator = ["localhost", "127.0.0.1"].includes(location.hostname) && /[
 const sessions = {};
 function makeSession(name, persistent){
   const app = initializeApp(firebaseConfig, name);
-  const auth = getAuth(app);
+  // Explicit storage list (no pop-up/redirect helper) so sign-in is remembered reliably in an iPad Home Screen app.
+  const auth = initializeAuth(app, {persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence]});
   const db = initializeFirestore(app, persistent
     ? {localCache: persistentLocalCache({tabManager: persistentMultipleTabManager()})}
     : {});
@@ -106,6 +107,7 @@ function makeSession(name, persistent){
 let childS, parentS;
 const debugHandle = () => { if (useEmulator) window.__chore = {childS, parentS}; };
 if (configured) {
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   childS = makeSession("child", true);        // keeps an offline copy so the iPad works without wifi
   parentS = makeSession("parent", false);     // nothing kept on the device after sign-out
   debugHandle();
