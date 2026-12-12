@@ -1,0 +1,755 @@
+// Chore Bank (Firebase version). Plain ES modules, no build step.
+// Two Firebase "sessions" can be signed in on one device:
+//   child  - the child's account, stays signed in on the iPad. Can read, and send "Done" only.
+//   parent - a parent's account, signed in only while the parent area is in use.
+// The real protection is in firestore.rules, not in this file.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence,
+  browserLocalPersistence, browserSessionPersistence, connectAuthEmulator
+} from "https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js";
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
+  collection, doc, onSnapshot, query, where, setDoc, addDoc, updateDoc, deleteDoc, getDocs,
+  writeBatch, serverTimestamp, Timestamp, arrayUnion
+} from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+
+const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = p => (p < 0 ? "-" : "") + "£" + (Math.abs(p) / 100).toFixed(2);
+const shortDate = d => new Date(d).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+
+/* ---------- Dates and slots ----------
+   A "slot" is one thing a chore can be done for: D<yyyy-mm-dd> = a day, W<monday yyyy-mm-dd> = a week. */
+const ymd = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+function startOfWeek(d){
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); // Monday
+  return x;
+}
+function parseYMD(s){ const [y, m, d] = s.slice(1).split("-").map(Number); return new Date(y, m - 1, d); }
+function weekDates(){
+  const mon = startOfWeek(new Date());
+  return [0,1,2,3,4,5,6].map(i => { const d = new Date(mon); d.setDate(mon.getDate() + i); return d; });
+}
+function slotsThisWeek(c){
+  if (c.schedule === "weekly") return ["W" + ymd(startOfWeek(new Date()))];
+  const days = c.schedule === "daily" ? [0,1,2,3,4,5,6] : (c.days || []);
+  return weekDates().filter((d, i) => days.includes(i)).map(d => "D" + ymd(d));
+}
+function todaySlot(c){
+  const now = new Date();
+  if (c.schedule === "weekly") return "W" + ymd(startOfWeek(now));
+  if (c.schedule === "daily") return "D" + ymd(now);
+  const idx = (now.getDay() + 6) % 7;
+  return (c.days || []).includes(idx) ? "D" + ymd(now) : null;
+}
+function nextDueLabel(c){
+  if (c.schedule !== "custom" || !(c.days || []).length) return "";
+  const t = (new Date().getDay() + 6) % 7;
+  const days = c.days.slice().sort((a, b) => a - b);
+  const next = days.find(d => d > t);
+  return DAYS[next !== undefined ? next : days[0]];
+}
+function schedLabel(c){
+  if (c.schedule === "daily") return "Every day";
+  if (c.schedule === "weekly") return "Once a week";
+  return (c.days || []).slice().sort((a, b) => a - b).map(i => DAYS[i]).join(", ") || "No days set";
+}
+function slotLabel(slot){
+  const d = parseYMD(slot);
+  if (slot[0] === "W") return "week of " + d.toLocaleDateString("en-GB", {day:"numeric", month:"short"});
+  return d.toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short"});
+}
+
+/* ---------- Data helpers (all take a session's data object) ---------- */
+const blank = () => ({family: undefined, pairing: null, chores: [], ledger: [], recent: [], pending: [], loaded: {}, error: null, errs: {}});
+const subsOf = d => { const m = new Map(); d.recent.concat(d.pending).forEach(s => m.set(s.id, s)); return [...m.values()]; };
+const subId = (choreId, slot) => choreId + "_" + slot;
+const findSub = (d, choreId, slot) => subsOf(d).find(s => s.id === subId(choreId, slot));
+const slotDone = (d, choreId, slot) => { const s = findSub(d, choreId, slot); return !!s && s.status !== "rejected"; };
+const balance = d => d.ledger.reduce((a, e) => a + e.pence, 0);
+function weekTotals(d){
+  let total = 0, left = 0;
+  d.chores.filter(c => c.active).forEach(c => slotsThisWeek(c).forEach(sl => {
+    total += c.pence;
+    if (!slotDone(d, c.id, sl)) left += c.pence;
+  }));
+  return {total, left};
+}
+const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected"}[k] || k);
+function parsePence(str){
+  const n = parseFloat(String(str).replace(",", "."));
+  return isNaN(n) || n <= 0 ? 0 : Math.round(n * 100);
+}
+const toDate = v => (v && v.toDate ? v.toDate() : v instanceof Date ? v : new Date());
+const mapDoc = s => { const x = s.data({serverTimestamps: "estimate"}); if (x.date) x.date = toDate(x.date); if (x.requestedAt) x.requestedAt = toDate(x.requestedAt); return {id: s.id, ...x}; };
+
+/* ---------- Firebase sessions ---------- */
+const configured = !String(firebaseConfig.apiKey).startsWith("YOUR_");
+const useEmulator = ["localhost", "127.0.0.1"].includes(location.hostname) && /[?&]emulator\b/.test(location.search);
+const sessions = {};
+function makeSession(name, persistent){
+  const app = initializeApp(firebaseConfig, name);
+  const auth = getAuth(app);
+  const db = initializeFirestore(app, persistent
+    ? {localCache: persistentLocalCache({tabManager: persistentMultipleTabManager()})}
+    : {});
+  if (useEmulator) {
+    connectAuthEmulator(auth, "http://127.0.0.1:9099", {disableWarnings: true});
+    connectFirestoreEmulator(db, "127.0.0.1", 8080);
+  }
+  return {name, app, auth, db, user: null, ready: false, data: blank(), unsubs: [], weekKey: null};
+}
+let childS, parentS;
+const debugHandle = () => { if (useEmulator) window.__chore = {childS, parentS}; };
+if (configured) {
+  childS = makeSession("child", true);        // keeps an offline copy so the iPad works without wifi
+  parentS = makeSession("parent", false);     // nothing kept on the device after sign-out
+  debugHandle();
+}
+
+function stopListeners(S){ S.unsubs.forEach(u => u()); S.unsubs = []; }
+function resetSession(S){ stopListeners(S); S.dataOn = false; S.data = blank(); }
+const fail = (S, key = "x") => err => {
+  console.warn("Firestore:", key, err.code);
+  S.data.errs[key] = err.code || "error"; S.data.error = err.code || "error"; render();
+};
+
+/* Listen to chores, money log and Done-submissions. Only works once the account is linked. */
+function listenData(S){
+  const d = S.data, db = S.db;
+  S.weekKey = ymd(startOfWeek(new Date()));
+  const weekStart = Timestamp.fromDate(startOfWeek(new Date()));
+  const watch = (key, ref) => onSnapshot(ref, snap => {
+    d[key] = snap.docs.map(mapDoc);
+    if (key === "ledger") d.ledger.sort((a, b) => a.date - b.date);
+    d.loaded[key] = true; delete d.errs[key];
+    d.error = Object.values(d.errs)[0] || null; render();
+  }, fail(S, key));
+  S.unsubs.push(
+    watch("chores", collection(db, "chores")),
+    watch("ledger", collection(db, "ledger")),
+    watch("recent", query(collection(db, "subs"), where("date", ">=", weekStart))),
+    watch("pending", query(collection(db, "subs"), where("status", "==", "pending")))
+  );
+  S.dataOn = true;
+}
+function relistenRecent(S){ // a new week has started: only this week's submissions are needed
+  if (!S.dataOn) return;
+  stopListeners(S); S.dataOn = false;
+  if (S === childS) startChild(); else startParent();
+}
+
+function startChild(){
+  const S = childS, d = S.data, u = S.user;
+  stopListeners(S); S.dataOn = false;
+  const ref = doc(S.db, "pairing", u.uid);
+  S.unsubs.push(onSnapshot(ref, snap => {
+    if (!snap.exists()) { // first time on this iPad: ask a parent to link it
+      setDoc(ref, {email: u.email || "", requestedAt: serverTimestamp()}).catch(fail(S));
+      d.pairing = "waiting";
+    } else if (snap.data().linked === true) {
+      d.pairing = "linked";
+      if (!S.dataOn) listenData(S);
+    } else d.pairing = "waiting";
+    render();
+  }, fail(S)));
+}
+
+function startParent(){
+  const S = parentS, d = S.data, db = S.db;
+  stopListeners(S); S.dataOn = false;
+  S.unsubs.push(onSnapshot(doc(db, "config", "family"), {includeMetadataChanges: true}, snap => {
+    if (!snap.exists()) { d.family = null; render(); return; }
+    d.family = snap.data();
+    // Wait until the server has the family document, or the other listeners would be refused.
+    if (d.family.parents.includes(S.user.uid) && !S.dataOn && !snap.metadata.hasPendingWrites) {
+      listenData(S);
+      S.unsubs.push(onSnapshot(collection(db, "pairing"), p => { d.pairing = p.docs.map(mapDoc); render(); }, fail(S, "pairing")));
+    }
+    render();
+  }, err => { d.family = "denied"; render(); }));
+}
+
+/* ---------- App state ---------- */
+let view = null;            // welcome | signin | child | parent
+let signinRole = "parent";
+let tab = "bal";
+let modalOk = null;
+let pendingChoreId = null;
+let lastDay = ymd(new Date());
+let idleTimer = null;
+
+function toast(msg, bad){
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast show" + (bad ? " bad" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.className = "toast" + (bad ? " bad" : ""); }, 2800);
+}
+const reportErr = e => toast(e && e.code === "permission-denied" ? "Not allowed." : "Could not save. Check the connection.", true);
+
+function compress(file, cb){
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, 640 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * s));
+      c.height = Math.max(1, Math.round(img.height * s));
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      cb(c.toDataURL("image/jpeg", 0.7));
+    };
+    img.onerror = () => toast("That picture could not be read.", true);
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+/* ---------- Routing and rendering ---------- */
+let renderQueued = false;
+function render(){
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; draw(); });
+}
+function show(name){
+  ["msg", "signin", "child", "parent"].forEach(n => { $("#" + n + "View").hidden = n !== name; });
+}
+function showMsg(title, text, buttons){
+  show("msg");
+  $("#msgTitle").textContent = title;
+  $("#msgText").textContent = text || "";
+  $("#msgBtns").innerHTML = (buttons || []).map(b =>
+    `<button class="${b.cls || ""}" data-act="${b.act}">${esc(b.label)}</button>`).join("");
+}
+
+function draw(){
+  if (!configured) {
+    showMsg("Almost ready", "Firebase is not connected yet. Paste your Firebase config into js/firebase-config.js (see SETUP.md), then reload.");
+    return;
+  }
+  if (!childS.ready || !parentS.ready) { showMsg("Loading…"); return; }
+  if (!view) view = childS.user ? "child" : parentS.user ? "parent" : "welcome";
+  if (view === "child" && !childS.user) view = parentS.user ? "parent" : "welcome";
+  if (view === "parent" && !parentS.user) view = childS.user ? "child" : "welcome";
+
+  if (view === "welcome") {
+    showMsg("Chore Bank", "Who is using this device?", [
+      {label: "I'm a parent", act: "goParentSignin", cls: "primary"},
+      {label: "Set up this iPad for my child", act: "goChildSignin"}
+    ]);
+  } else if (view === "signin") {
+    show("signin");
+  } else if (view === "child") {
+    drawChild();
+  } else {
+    drawParent();
+  }
+}
+
+/* ---------- Child view ---------- */
+function weekCard(d){
+  const {total, left} = weekTotals(d);
+  const done = total - left;
+  const pct = total ? Math.round(done / total * 100) : 0;
+  return `<div class="card">
+    <div class="muted">This week · resets on Monday</div>
+    <div class="wk">${fmt(left)} <span>still to earn</span></div>
+    <div class="bar"><span style="width:${pct}%"></span></div>
+    <div class="muted">${fmt(total)} possible this week · ${fmt(done)} marked done</div>
+  </div>`;
+}
+
+function childChoreCard(d, c){
+  const slot = todaySlot(c);
+  const sub = slot ? findSub(d, c.id, slot) : null;
+  const rejected = sub && sub.status === "rejected";
+  const doneWord = c.schedule === "weekly" ? "this week" : "today";
+  let status = "", btn = "";
+  if (!slot) {
+    const next = nextDueLabel(c);
+    status = `<div class="muted">Not due today${next ? " · next " + next : ""}</div>`;
+    btn = `<button disabled>Not today</button>`;
+  } else if (sub && sub.status === "approved") {
+    status = `<div class="good">Done ✓ ${doneWord}</div>`;
+    btn = `<button disabled>Done</button>`;
+  } else if (sub && sub.status === "pending") {
+    status = `<div class="muted">Waiting for a grown-up to check</div>`;
+    btn = `<button disabled>Waiting</button>`;
+  } else {
+    if (rejected) status = `<div class="bad">Not approved. Please try again.</div>`;
+    btn = `<button class="primary" data-act="done" data-id="${esc(c.id)}">${c.photo ? "📷 Done" : "Done"}</button>`;
+  }
+  return `<div class="card chore">
+    <div class="ico">${esc(c.icon || "⭐")}</div>
+    <div class="info"><b>${esc(c.name)}</b>
+      <div class="muted">${schedLabel(c)} · +${fmt(c.pence)}${c.photo ? " · photo needed" : ""}</div>
+      ${status}</div>
+    ${btn}
+  </div>`;
+}
+
+function histRows(list){
+  return list.map(e => `
+    <div class="hist">
+      <div><div class="n">${kindLabel(e.kind)}${e.note ? " · " + esc(e.note) : ""}</div>
+      <div class="muted">${shortDate(e.date)}</div></div>
+      <div class="a ${e.pence < 0 ? "neg" : "pos"}">${e.pence < 0 ? "" : "+"}${fmt(e.pence)}</div>
+    </div>`).join("");
+}
+
+function drawChild(){
+  const S = childS, d = S.data;
+  show("child");
+  const sync = $("#childSync");
+  if (d.error === "permission-denied") {
+    $("#childBal").textContent = "–";
+    $("#childLast").textContent = "";
+    $("#childWeek").innerHTML = `<div class="card empty">This iPad is not linked to the family account. Ask a grown-up to open Parent → Settings and link it.</div>`;
+    $("#childChores").innerHTML = $("#childPending").innerHTML = $("#childHist").innerHTML = "";
+    sync.textContent = "";
+    return;
+  }
+  if (d.pairing !== "linked") {
+    $("#childBal").textContent = "£–";
+    $("#childLast").textContent = "";
+    $("#childWeek").innerHTML = `<div class="card"><b>Waiting to be linked</b><p class="muted">A grown-up needs to open <b>Parent → Settings</b> and tap <b>Link as child's iPad</b>. This only happens once.</p></div>`;
+    $("#childChores").innerHTML = $("#childPending").innerHTML = $("#childHist").innerHTML = "";
+    sync.textContent = "";
+    return;
+  }
+  $("#childBal").textContent = fmt(balance(d));
+  const last = d.ledger[d.ledger.length - 1];
+  $("#childLast").textContent = last ? `Last change: ${kindLabel(last.kind)} ${fmt(last.pence)}` : "Finish a job to start saving";
+  $("#childWeek").innerHTML = weekCard(d);
+
+  const active = d.chores.filter(c => c.active);
+  $("#childChores").innerHTML = active.length
+    ? active.map(c => childChoreCard(d, c)).join("")
+    : `<div class="card empty">No jobs yet. A grown-up can add some.</div>`;
+
+  const pend = d.pending.slice().sort((a, b) => a.date - b.date);
+  $("#childPending").innerHTML = pend.length ? pend.map(s => `
+    <div class="card chore">
+      ${s.photo ? `<img src="${esc(s.photo)}" alt="" style="width:64px;height:64px;border-radius:12px;object-fit:cover">` : `<div class="ico">✔️</div>`}
+      <div class="info"><b>${esc(s.name)}</b><div class="muted">For ${slotLabel(s.slot)} · sent ${shortDate(s.date)}</div></div>
+    </div>`).join("") : `<div class="card empty">Nothing waiting.</div>`;
+
+  const hist = d.ledger.slice(-5).reverse();
+  $("#childHist").innerHTML = hist.length ? histRows(hist) : `<div class="empty">No money yet.</div>`;
+  sync.textContent = navigator.onLine ? "" : "Offline. Anything you send will go through when the internet is back.";
+}
+
+function submitDone(chore, photo){
+  const S = childS, d = S.data, slot = todaySlot(chore);
+  if (!slot) { toast("Not due today", true); return; }
+  if (slotDone(d, chore.id, slot)) { toast("Already sent", true); return; }
+  // The document id is chore+slot, so a slot can only ever be sent once (unless a parent rejects it).
+  setDoc(doc(S.db, "subs", subId(chore.id, slot)), {
+    choreId: chore.id, slot, name: chore.name, pence: chore.pence,
+    photo: photo || null, status: "pending", date: serverTimestamp()
+  }).catch(reportErr);
+  toast("Sent! A grown-up will check it.");
+}
+
+/* ---------- Parent view ---------- */
+function drawParent(){
+  const S = parentS, d = S.data;
+  show("parent");
+  $("#toChildBtn").hidden = true;
+  const lockBtn = document.querySelector('#parentView [data-act="parentSignOut"]');
+  lockBtn.textContent = childS.user ? "Lock" : "Sign out";
+  document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  const body = $("#parentBody");
+  const unlinked = Array.isArray(d.pairing) ? d.pairing.filter(p => p.linked !== true) : [];
+  $("#setBadge").innerHTML = unlinked.length ? `<span class="badge">${unlinked.length}</span>` : "";
+  const pending = d.pending.length;
+  $("#reviewBadge").innerHTML = pending ? `<span class="badge">${pending}</span>` : "";
+
+  if (d.family === undefined) { body.innerHTML = `<div class="card empty">Loading…</div>`; return; }
+  if (d.family === "denied" || (d.family && !d.family.parents.includes(S.user.uid))) {
+    body.innerHTML = `<div class="card"><b>This account is not a parent.</b><p class="muted">Signed in as ${esc(S.user.email || "")}. Ask the family's parent to link it in Settings, or sign out and use a different account.</p></div>`;
+    return;
+  }
+  if (d.family === null) {
+    body.innerHTML = `<div class="card"><b>Set up your family</b>
+      <p class="muted">You are the first person to sign in, so you will be the parent. After this, only parents can change chores or money.</p>
+      <button class="primary" data-act="setupFamily">Make me the parent</button></div>`;
+    return;
+  }
+  if (tab === "bal") body.innerHTML = balanceTab(d);
+  if (tab === "chores") body.innerHTML = choresTab(d);
+  if (tab === "review") body.innerHTML = reviewTab(d);
+  if (tab === "hist") body.innerHTML = historyTab(d);
+  if (tab === "set") body.innerHTML = settingsTab(d, unlinked);
+  if (d.error && d.error !== "permission-denied") body.insertAdjacentHTML("afterbegin", `<div class="card bad">Connection problem (${esc(d.error)}). Retrying…</div>`);
+}
+
+function balanceTab(d){
+  const b = balance(d);
+  const recent = histRows(d.ledger.slice(-3).reverse());
+  return `
+    <div class="bigbal">
+      <div class="lbl">Balance remaining</div>
+      <div class="amt" data-act="editBal" style="cursor:pointer" title="Tap to edit">${fmt(b)}</div>
+      <div class="sub">Tap the amount to type a new balance · ${d.ledger.length} changes logged</div>
+    </div>
+    <div class="btns">
+      <button class="good-btn" data-act="add">+ Add</button>
+      <button data-act="take">− Take out</button>
+      <button class="danger" data-act="zero">Set to £0</button>
+    </div>
+    <h2>This week</h2>
+    ${weekCard(d)}
+    <h2>Latest changes</h2>
+    <div class="card">${recent || '<div class="empty">Nothing yet.</div>'}</div>`;
+}
+
+function choresTab(d){
+  const rows = d.chores.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => `
+    <div class="card chore" style="${c.active ? "" : "opacity:.55"}">
+      <div class="ico">${esc(c.icon || "⭐")}</div>
+      <div class="info"><b>${esc(c.name)}</b>
+        <div class="muted">${fmt(c.pence)} · ${schedLabel(c)} · ${c.photo ? "photo needed" : "no photo"} · ${c.active ? "on" : "off"}</div></div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="small" data-act="editChore" data-id="${esc(c.id)}">Edit</button>
+        <button class="small" data-act="toggleChore" data-id="${esc(c.id)}">${c.active ? "Turn off" : "Turn on"}</button>
+      </div>
+    </div>`).join("");
+  return `
+    <button class="primary" data-act="newChore" style="width:100%;margin-bottom:14px">+ Add a chore</button>
+    ${rows || '<div class="card empty">No chores yet.</div>'}`;
+}
+
+function reviewTab(d){
+  const pend = d.pending.slice().sort((a, b) => a.date - b.date);
+  if (!pend.length) return `<div class="card empty">Nothing to check right now.</div>`;
+  return pend.map(s => `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
+        <b style="font-size:19px">${esc(s.name)}</b>
+        <span class="pill">+${fmt(s.pence)}</span>
+      </div>
+      <div class="muted">For ${slotLabel(s.slot)} · sent ${shortDate(s.date)}</div>
+      ${s.photo ? `<img class="thumb" src="${esc(s.photo)}" alt="Photo of the chore">` : `<div class="muted" style="margin:10px 0">No photo sent.</div>`}
+      <div class="btns" style="grid-template-columns:1fr 1fr">
+        <button class="danger" data-act="reject" data-id="${esc(s.id)}">Not done</button>
+        <button class="good-btn" data-act="approve" data-id="${esc(s.id)}">Approve</button>
+      </div>
+    </div>`).join("");
+}
+
+function historyTab(d){
+  if (!d.ledger.length) return `<div class="card empty">No history yet.</div>`;
+  return `<div class="card">${histRows(d.ledger.slice().reverse())}</div>`;
+}
+
+function settingsTab(d, unlinked){
+  const f = d.family;
+  const reqs = unlinked.length ? unlinked.map(p => `
+    <div class="card">
+      <b>${esc(p.email || "Unknown account")}</b>
+      <div class="muted">Asked to be linked ${shortDate(p.date || p.requestedAt)}</div>
+      <div class="btns" style="grid-template-columns:1fr 1fr">
+        <button class="primary small" data-act="linkChild" data-id="${esc(p.id)}">Link as child's iPad</button>
+        <button class="small" data-act="linkParent" data-id="${esc(p.id)}">Link as a parent</button>
+      </div>
+    </div>`).join("") : `<div class="card empty">No accounts waiting.</div>`;
+  const device = childS.user
+    ? `<p class="muted">The child account on this device is ${esc(childS.user.email || "")}.</p>
+       <button data-act="removeChildHere">Remove child account from this device</button>`
+    : `<p class="muted">This device is not set up as the child's iPad.</p>
+       <button data-act="goChildSignin">Use this device as the child's iPad</button>`;
+  return `
+    <h2 style="margin-top:6px">Accounts waiting to be linked</h2>
+    ${reqs}
+    <h2>Family</h2>
+    <div class="card">
+      <div class="muted">Signed in as ${esc(parentS.user.email || "")}</div>
+      <div class="muted">Parents: ${f.parents.length} · Child's iPad: ${f.childUid ? "linked" : "not linked yet"}</div>
+    </div>
+    <h2>This device</h2>
+    <div class="card">${device}</div>`;
+}
+
+/* ---------- Modal ---------- */
+function openModal(title, html, okLabel, onOk){
+  $("#mTitle").textContent = title;
+  $("#mBody").innerHTML = html;
+  $("#mOk").textContent = okLabel || "OK";
+  $("#mOk").className = "primary";
+  $("#mErr").textContent = "";
+  modalOk = onOk;
+  $("#modal").hidden = false;
+  setTimeout(() => { const f = $("#mBody input"); if (f) f.focus(); }, 60);
+}
+function closeModal(){ $("#modal").hidden = true; modalOk = null; }
+
+const ledgerAdd = (kind, pence, note) => addDoc(collection(parentS.db, "ledger"),
+  {kind, pence, note, date: serverTimestamp(), subId: null});
+
+function openAmountModal(kind){
+  const d = parentS.data, b = balance(d);
+  if (kind === "zero") {
+    if (b === 0) { toast("Balance is already £0.00", true); return; }
+    openModal("Set balance to £0.00",
+      `<p class="muted">The balance is now ${fmt(b)}. This will take all of it out and log the change.</p>
+       <div class="field"><label>Note (optional)</label><input type="text" id="mNote" value="Reset by parent"></div>`,
+      "Set to £0",
+      () => { ledgerAdd("zero", -b, $("#mNote").value.trim()).catch(reportErr); toast("Balance set to £0.00"); return true; });
+    $("#mOk").className = "danger";
+    return;
+  }
+  const isAdd = kind === "add";
+  openModal(isAdd ? "Add money" : "Take money out",
+    `<p class="muted">Balance now: ${fmt(b)}</p>
+     <div class="field"><label>Amount (£)</label><input type="number" inputmode="decimal" step="0.01" min="0.01" id="mAmt" placeholder="0.00"></div>
+     <div class="field"><label>Note (optional)</label><input type="text" id="mNote" placeholder="${isAdd ? "e.g. Bonus for helping" : "e.g. Bike fund"}"></div>`,
+    isAdd ? "Add" : "Take out",
+    () => {
+      const p = parsePence($("#mAmt").value);
+      if (!p) { $("#mErr").textContent = "Enter an amount above £0."; return false; }
+      if (!isAdd && p > balance(parentS.data)) { $("#mErr").textContent = `That is more than the balance (${fmt(balance(parentS.data))}).`; return false; }
+      ledgerAdd(isAdd ? "add" : "take", isAdd ? p : -p, $("#mNote").value.trim()).catch(reportErr);
+      toast(isAdd ? `Added ${fmt(p)}` : `Took out ${fmt(p)}`);
+      return true;
+    });
+}
+
+function openEditBalanceModal(){
+  const b = balance(parentS.data);
+  openModal("Edit balance",
+    `<p class="muted">Type the amount that should be there now. The change is logged with a note.</p>
+     <div class="field"><label>New balance (£)</label><input type="number" inputmode="decimal" step="0.01" min="0" id="mAmt" value="${(b / 100).toFixed(2)}"></div>
+     <div class="field"><label>Reason (optional)</label><input type="text" id="mNote" placeholder="e.g. Fixing a mistake"></div>`,
+    "Save balance",
+    () => {
+      const raw = $("#mAmt").value.trim();
+      const n = parseFloat(raw.replace(",", "."));
+      if (raw === "" || isNaN(n) || n < 0) { $("#mErr").textContent = "Enter an amount of £0 or more."; return false; }
+      const target = Math.round(n * 100), diff = target - balance(parentS.data);
+      if (diff === 0) { $("#mErr").textContent = "That is already the balance."; return false; }
+      ledgerAdd("adjust", diff, $("#mNote").value.trim()).catch(reportErr);
+      toast("Balance now " + fmt(target));
+      return true;
+    });
+}
+
+function openChoreModal(id){
+  const d = parentS.data;
+  const c = id ? d.chores.find(x => x.id === id) : null;
+  const val = c
+    ? {name: c.name, icon: c.icon, amt: (c.pence / 100).toFixed(2), photo: c.photo, schedule: c.schedule, days: c.days || []}
+    : {name: "", icon: "⭐", amt: "", photo: true, schedule: "daily", days: []};
+  const dayBoxes = DAYS.map((n, i) =>
+    `<label><input type="checkbox" data-day="${i}" ${val.days.includes(i) ? "checked" : ""}>${n}</label>`).join("");
+
+  openModal(c ? "Edit chore" : "New chore",
+    `<div class="field"><label>Chore name</label><input type="text" id="cName" value="${esc(val.name)}" placeholder="e.g. Feed the cat"></div>
+     <div class="field"><label>Picture (an emoji)</label><input type="text" id="cIcon" value="${esc(val.icon)}" maxlength="4"></div>
+     <div class="field"><label>Money for each time it's done (£)</label><input type="number" inputmode="decimal" step="0.01" min="0.01" id="cAmt" value="${val.amt}" placeholder="0.50"></div>
+     <div class="field"><label>How often</label>
+       <select id="cSched">
+         <option value="daily" ${val.schedule === "daily" ? "selected" : ""}>Every day</option>
+         <option value="weekly" ${val.schedule === "weekly" ? "selected" : ""}>Once a week</option>
+         <option value="custom" ${val.schedule === "custom" ? "selected" : ""}>Certain days</option>
+       </select></div>
+     <div class="field" id="cDaysWrap" ${val.schedule === "custom" ? "" : "hidden"}><label>Which days</label><div class="days">${dayBoxes}</div></div>
+     <label class="check"><input type="checkbox" id="cPhoto" ${val.photo ? "checked" : ""}> Photo needed as proof</label>
+     ${c ? `<div style="margin-top:22px"><button class="danger" id="mDel">Delete chore</button></div>` : ""}`,
+    "Save",
+    () => {
+      const name = $("#cName").value.trim();
+      const icon = $("#cIcon").value.trim() || "⭐";
+      const pence = parsePence($("#cAmt").value);
+      const schedule = $("#cSched").value;
+      const days = [...document.querySelectorAll("#mBody [data-day]")].filter(x => x.checked).map(x => +x.dataset.day);
+      if (!name) { $("#mErr").textContent = "Give the chore a name."; return false; }
+      if (!pence) { $("#mErr").textContent = "Enter an amount above £0."; return false; }
+      if (schedule === "custom" && !days.length) { $("#mErr").textContent = "Pick at least one day."; return false; }
+      const data = {name, icon, pence, photo: $("#cPhoto").checked, schedule, days: schedule === "custom" ? days : []};
+      if (c) updateDoc(doc(parentS.db, "chores", c.id), data).catch(reportErr);
+      else addDoc(collection(parentS.db, "chores"), {...data, active: true}).catch(reportErr);
+      toast(c ? "Chore updated" : "Chore added");
+      return true;
+    });
+
+  $("#cSched").addEventListener("change", () => { $("#cDaysWrap").hidden = $("#cSched").value !== "custom"; });
+  const del = $("#mDel");
+  if (del) del.onclick = async () => {
+    if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Tap again to delete"; return; }
+    const b = writeBatch(parentS.db);
+    b.delete(doc(parentS.db, "chores", id));
+    d.pending.filter(s => s.choreId === id).forEach(s => b.delete(doc(parentS.db, "subs", s.id)));
+    closeModal();
+    try { await b.commit(); toast("Chore deleted"); } catch (e) { reportErr(e); }
+  };
+}
+
+/* ---------- Approvals ---------- */
+async function approve(id){
+  const s = parentS.data.pending.find(x => x.id === id);
+  if (!s) return;
+  const db = parentS.db, b = writeBatch(db);
+  b.update(doc(db, "subs", id), {status: "approved", photo: null}); // photo is not kept once checked
+  b.set(doc(db, "ledger", "earn_" + id), {kind: "earn", pence: s.pence, note: s.name, date: serverTimestamp(), subId: id});
+  try { await b.commit(); toast(`Approved: +${fmt(s.pence)}`); } catch (e) { reportErr(e); }
+}
+async function reject(id){
+  try { await updateDoc(doc(parentS.db, "subs", id), {status: "rejected", photo: null}); toast("Marked as not done"); }
+  catch (e) { reportErr(e); }
+}
+
+/* ---------- Linking accounts ---------- */
+async function link(id, role){
+  const db = parentS.db, b = writeBatch(db);
+  b.update(doc(db, "config", "family"), role === "child" ? {childUid: id} : {parents: arrayUnion(id)});
+  b.update(doc(db, "pairing", id), {linked: true, role});
+  try { await b.commit(); toast(role === "child" ? "Child's iPad linked" : "Parent added"); } catch (e) { reportErr(e); }
+}
+
+/* ---------- Sign in / out ---------- */
+function openSignin(role){
+  signinRole = role;
+  view = "signin";
+  $("#signinTitle").textContent = role === "parent" ? "Parent sign-in" : "Set up child's iPad";
+  $("#signinHelp").textContent = role === "parent"
+    ? "Sign in with your parent email and password."
+    : "Sign in with the child's account. You only do this once on this iPad.";
+  $("#siEmail").value = ""; $("#siPass").value = ""; $("#siErr").textContent = "";
+  render();
+  setTimeout(() => $("#siEmail").focus(), 80);
+}
+const authMessage = e => ({
+  "auth/invalid-credential": "That email or password is not right.",
+  "auth/wrong-password": "That email or password is not right.",
+  "auth/user-not-found": "That email or password is not right.",
+  "auth/invalid-email": "That email address does not look right.",
+  "auth/user-disabled": "This account has been turned off.",
+  "auth/too-many-requests": "Too many tries. Wait a minute and try again.",
+  "auth/network-request-failed": "No internet connection."
+}[e.code] || "Could not sign in (" + (e.code || "error") + ").");
+
+async function doSignin(){
+  const email = $("#siEmail").value.trim(), pass = $("#siPass").value;
+  if (!email || !pass) { $("#siErr").textContent = "Enter your email and password."; return; }
+  $("#siBtn").disabled = true; $("#siErr").textContent = "";
+  try {
+    if (signinRole === "parent") {
+      // On the child's iPad a parent stays signed in only for this visit; on their own phone it is remembered.
+      await setPersistence(parentS.auth, childS.user ? browserSessionPersistence : browserLocalPersistence);
+      await signInWithEmailAndPassword(parentS.auth, email, pass);
+      tab = "bal"; view = "parent";
+    } else {
+      await signInWithEmailAndPassword(childS.auth, email, pass);
+      await signOut(parentS.auth); // never leave a parent signed in on the child's device
+      view = "child";
+    }
+  } catch (e) { $("#siErr").textContent = authMessage(e); }
+  $("#siBtn").disabled = false;
+  render();
+}
+
+async function parentSignOut(){
+  closeModal();
+  await signOut(parentS.auth);
+  view = childS.user ? "child" : "welcome";
+  if (childS.user) toast("Parent area locked");
+  render();
+}
+function resetIdle(){
+  clearTimeout(idleTimer);
+  if (parentS && parentS.user && childS.user) idleTimer = setTimeout(parentSignOut, 5 * 60 * 1000);
+}
+
+/* ---------- Events ---------- */
+document.addEventListener("click", async e => {
+  const tabBtn = e.target.closest("[data-tab]");
+  if (tabBtn) { tab = tabBtn.dataset.tab; render(); return; }
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const act = el.dataset.act, id = el.dataset.id;
+  switch (act) {
+    case "parent": if (parentS.user) { view = "parent"; render(); } else openSignin("parent"); break;
+    case "goParentSignin": openSignin("parent"); break;
+    case "goChildSignin": openSignin("child"); break;
+    case "signinBack": view = null; render(); break;
+    case "parentSignOut": parentSignOut(); break;
+    case "childFromParent": view = "child"; render(); break;
+    case "setupFamily":
+      setDoc(doc(parentS.db, "config", "family"), {parents: [parentS.user.uid], childUid: null}).catch(reportErr);
+      break;
+    case "linkChild": link(id, "child"); break;
+    case "linkParent": link(id, "parent"); break;
+    case "removeChildHere":
+      await signOut(childS.auth); resetSession(childS);
+      view = "parent"; toast("Child account removed from this device"); render();
+      break;
+    case "done": {
+      const c = childS.data.chores.find(x => x.id === id);
+      if (!c) break;
+      if (c.photo) { pendingChoreId = id; $("#cam").value = ""; $("#cam").click(); }
+      else submitDone(c, null);
+      break;
+    }
+    case "add": openAmountModal("add"); break;
+    case "take": openAmountModal("take"); break;
+    case "zero": openAmountModal("zero"); break;
+    case "editBal": openEditBalanceModal(); break;
+    case "newChore": openChoreModal(null); break;
+    case "editChore": openChoreModal(id); break;
+    case "toggleChore": {
+      const c = parentS.data.chores.find(x => x.id === id);
+      if (c) updateDoc(doc(parentS.db, "chores", id), {active: !c.active}).catch(reportErr);
+      break;
+    }
+    case "approve": approve(id); break;
+    case "reject": reject(id); break;
+  }
+});
+
+if (configured) {
+  $("#cam").addEventListener("change", e => {
+    const file = e.target.files && e.target.files[0];
+    const chore = childS.data.chores.find(x => x.id === pendingChoreId);
+    if (!file || !chore) return;
+    compress(file, dataUrl => submitDone(chore, dataUrl));
+  });
+  $("#siBtn").addEventListener("click", doSignin);
+  $("#siPass").addEventListener("keydown", e => { if (e.key === "Enter") doSignin(); });
+  $("#mCancel").addEventListener("click", closeModal);
+  $("#mOk").addEventListener("click", () => { if (modalOk && modalOk() !== false) closeModal(); });
+  $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
+  document.addEventListener("pointerdown", resetIdle);
+  window.addEventListener("online", render);
+  window.addEventListener("offline", render);
+
+  // Auth state for both sessions.
+  [childS, parentS].forEach(S => onAuthStateChanged(S.auth, user => {
+    const changed = (S.user && S.user.uid) !== (user && user.uid);
+    S.user = user; S.ready = true;
+    if (changed) {
+      resetSession(S);
+      if (user) (S === childS ? startChild : startParent)();
+    }
+    resetIdle();
+    render();
+  }));
+
+  // Midnight and Monday roll-over: refresh what is "today" and what counts as "this week".
+  const rollover = () => {
+    const day = ymd(new Date());
+    if (day === lastDay) return;
+    lastDay = day;
+    [childS, parentS].forEach(S => { if (S.dataOn && S.weekKey !== ymd(startOfWeek(new Date()))) relistenRecent(S); });
+    render();
+  };
+  setInterval(rollover, 30000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) rollover(); });
+}
+render();

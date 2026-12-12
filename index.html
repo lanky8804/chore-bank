@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Chore Bank">
+<meta name="theme-color" content="#2f6fe0">
+<link rel="manifest" href="manifest.json">
+<title>Chore Bank</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Shown while starting up, and when something needs attention -->
+  <section id="msgView" class="center card">
+    <h2 id="msgTitle">Loading…</h2>
+    <p class="muted" id="msgText"></p>
+    <div class="stack" id="msgBtns"></div>
+  </section>
+
+  <!-- Sign-in (parent, or the child's iPad set-up) -->
+  <section id="signinView" hidden>
+    <header class="top">
+      <h1 id="signinTitle">Sign in</h1>
+      <button class="ghost" data-act="signinBack">Back</button>
+    </header>
+    <div class="card center" style="margin-top:20px">
+      <p class="muted" id="signinHelp"></p>
+      <div class="field"><label for="siEmail">Email</label><input id="siEmail" type="email" autocomplete="username" autocapitalize="none"></div>
+      <div class="field"><label for="siPass">Password</label><input id="siPass" type="password" autocomplete="current-password"></div>
+      <div class="err" id="siErr"></div>
+      <div class="row" style="justify-content:center"><button class="primary" id="siBtn">Sign in</button></div>
+    </div>
+  </section>
+
+  <!-- CHILD VIEW -->
+  <section id="childView" hidden>
+    <header class="top">
+      <h1>Chore Bank</h1>
+      <button class="ghost" data-act="parent">Parent</button>
+    </header>
+    <div class="bigbal">
+      <div class="lbl">My money</div>
+      <div class="amt" id="childBal">£0.00</div>
+      <div class="sub" id="childLast"></div>
+    </div>
+    <div id="childWeek"></div>
+    <h2>Jobs to do</h2>
+    <div id="childChores"></div>
+    <h2>Waiting for a grown-up</h2>
+    <div id="childPending"></div>
+    <h2>Recent</h2>
+    <div class="card" id="childHist"></div>
+    <div class="sync" id="childSync"></div>
+  </section>
+
+  <!-- PARENT VIEW -->
+  <section id="parentView" hidden>
+    <header class="top">
+      <h1>Parent</h1>
+      <div style="display:flex;gap:6px">
+        <button class="small" data-act="childFromParent" id="toChildBtn">Child view</button>
+        <button class="small" data-act="parentSignOut">Sign out</button>
+      </div>
+    </header>
+    <nav class="tabs">
+      <button data-tab="bal">Balance</button>
+      <button data-tab="chores">Chores</button>
+      <button data-tab="review">Review<span id="reviewBadge"></span></button>
+      <button data-tab="hist">History</button>
+      <button data-tab="set">Settings<span id="setBadge"></span></button>
+    </nav>
+    <div id="parentBody"></div>
+  </section>
+
+</div>
+
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+
+<div class="overlay" id="modal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <h3 id="mTitle"></h3>
+    <div id="mBody"></div>
+    <div class="err" id="mErr"></div>
+    <div class="row">
+      <button id="mCancel">Cancel</button>
+      <button id="mOk" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

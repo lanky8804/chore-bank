@@ -1,0 +1,10 @@
+{
+  "name": "Chore Bank",
+  "short_name": "Chore Bank",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f3f6fb",
+  "theme_color": "#2f6fe0",
+  "lang": "en-GB",
+  "icons": []
+}

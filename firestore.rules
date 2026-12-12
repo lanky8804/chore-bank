@@ -1,0 +1,105 @@
+rules_version = '2';
+
+// Chore Bank security rules.
+// Roles live in one document: config/family = { parents: [uid, ...], childUid: uid }.
+// The child can read everything, and may ONLY (a) create a "pending" chore submission
+// that matches a real chore, and (b) re-send a submission that a parent rejected.
+// Money only moves through the ledger, which only parents can add to, and nobody can edit.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function family() { return get(/databases/$(database)/documents/config/family).data; }
+    function hasFamily() { return exists(/databases/$(database)/documents/config/family); }
+    function isParent() { return signedIn() && hasFamily() && request.auth.uid in family().parents; }
+    function isChild() { return signedIn() && hasFamily() && family().childUid == request.auth.uid; }
+    function isMember() { return isParent() || isChild(); }
+
+    // ---- Who is a parent / which account is the child ----
+    match /config/family {
+      // Anyone signed in may see that it does not exist yet (needed for first-time setup).
+      allow get: if signedIn() && (resource == null || isMember());
+      // The very first signed-in user creates the family and becomes the only parent.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['parents', 'childUid'])
+        && request.resource.data.parents == [request.auth.uid]
+        && request.resource.data.childUid == null;
+      // Only a parent can change roles, and cannot remove themselves.
+      allow update: if isParent()
+        && request.resource.data.keys().hasOnly(['parents', 'childUid'])
+        && request.resource.data.parents is list
+        && request.auth.uid in request.resource.data.parents
+        && (request.resource.data.childUid == null || request.resource.data.childUid is string);
+    }
+
+    // ---- "Please link me" requests from a newly signed-in account ----
+    match /pairing/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isParent());
+      allow list: if isParent();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email', 'requestedAt'])
+        && request.resource.data.email is string
+        && request.resource.data.requestedAt == request.time;
+      allow update, delete: if isParent();
+    }
+
+    // ---- Chores: parents manage, the child only reads ----
+    match /chores/{id} {
+      allow read: if isMember();
+      allow create, update: if isParent()
+        && request.resource.data.keys().hasOnly(['name', 'icon', 'pence', 'photo', 'active', 'schedule', 'days'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.pence is int && request.resource.data.pence > 0
+        && request.resource.data.schedule in ['daily', 'weekly', 'custom'];
+      allow delete: if isParent();
+    }
+
+    // ---- Money log: parents add, nobody edits or deletes ----
+    match /ledger/{id} {
+      allow read: if isMember();
+      allow create: if isParent()
+        && request.resource.data.keys().hasOnly(['kind', 'pence', 'note', 'date', 'subId'])
+        && request.resource.data.kind in ['earn', 'add', 'take', 'zero', 'adjust']
+        && request.resource.data.pence is int
+        && request.resource.data.note is string && request.resource.data.note.size() <= 200
+        && request.resource.data.date == request.time;
+      allow update, delete: if false;
+    }
+
+    // ---- Chore submissions (the "Done" taps) ----
+    match /subs/{id} {
+      allow read: if isMember();
+
+      // A submission must copy name and amount from the real, active chore.
+      function validNewSub() {
+        let d = request.resource.data;
+        let chore = get(/databases/$(database)/documents/chores/$(d.choreId)).data;
+        return d.keys().hasOnly(['choreId', 'slot', 'name', 'pence', 'photo', 'status', 'date'])
+          && d.choreId is string
+          && id == d.choreId + '_' + d.slot
+          && d.slot.matches('^[DW][0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && (chore.schedule == 'weekly') == d.slot.matches('^W.*')
+          && chore.active == true
+          && d.name == chore.name
+          && d.pence == chore.pence
+          && d.status == 'pending'
+          && d.date == request.time
+          && (d.photo == null || (d.photo is string && d.photo.size() < 600000))
+          && (!chore.photo || d.photo is string);
+      }
+
+      allow create: if isChild() && validNewSub();
+      // The child may try again only after a parent rejected the earlier attempt.
+      allow update: if (isChild() && resource.data.status == 'rejected' && validNewSub())
+        || (isParent()
+            && resource.data.status == 'pending'
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.photo == null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'photo'])
+            // Approving must come with the matching ledger entry, in the same batch.
+            && (request.resource.data.status != 'approved'
+                || existsAfter(/databases/$(database)/documents/ledger/$('earn_' + id))));
+      allow delete: if isParent();
+    }
+  }
+}
