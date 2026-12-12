@@ -24,4 +24,4 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
       - name: Deploy functions and rules
-        run: npx --yes firebase-tools@latest deploy --only functions,firestore:rules --project chore-bank-d1089 --non-interactive
+        run: npx --yes firebase-tools@latest deploy --only functions,firestore:rules --project chore-bank-d1089 --non-interactive --force
