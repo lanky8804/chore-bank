@@ -267,32 +267,28 @@ function weekCard(d){
   </div>`;
 }
 
+// The child's to-do list only holds chores due today that have not been sent yet
+// (or were rejected and can be tried again). Sent ones move to "Waiting for a grown-up".
+function childTodo(d){
+  return d.chores.filter(c => {
+    if (!c.active) return false;
+    const slot = todaySlot(c);
+    if (!slot) return false;
+    const sub = findSub(d, c.id, slot);
+    return !sub || sub.status === "rejected";
+  });
+}
 function childChoreCard(d, c){
   const slot = todaySlot(c);
-  const sub = slot ? findSub(d, c.id, slot) : null;
+  const sub = findSub(d, c.id, slot);
   const rejected = sub && sub.status === "rejected";
-  const doneWord = c.schedule === "weekly" ? "this week" : "today";
-  let status = "", btn = "";
-  if (!slot) {
-    const next = nextDueLabel(c);
-    status = `<div class="muted">Not due today${next ? " · next " + next : ""}</div>`;
-    btn = `<button disabled>Not today</button>`;
-  } else if (sub && sub.status === "approved") {
-    status = `<div class="good">Done ✓ ${doneWord}</div>`;
-    btn = `<button disabled>Done</button>`;
-  } else if (sub && sub.status === "pending") {
-    status = `<div class="muted">Waiting for a grown-up to check</div>`;
-    btn = `<button disabled>Waiting</button>`;
-  } else {
-    if (rejected) status = `<div class="bad">Not approved. Please try again.</div>`;
-    btn = `<button class="primary" data-act="done" data-id="${esc(c.id)}">${c.photo ? "📷 Done" : "Done"}</button>`;
-  }
+  const status = rejected ? `<div class="bad">Not approved. Please try again.</div>` : "";
   return `<div class="card chore">
     <div class="ico">${esc(c.icon || "⭐")}</div>
     <div class="info"><b>${esc(c.name)}</b>
       <div class="muted">${schedLabel(c)} · +${fmt(c.pence)}${c.photo ? " · photo needed" : ""}</div>
       ${status}</div>
-    ${btn}
+    <button class="primary" data-act="done" data-id="${esc(c.id)}">${c.photo ? "📷 Done" : "Done"}</button>
   </div>`;
 }
 
@@ -330,10 +326,10 @@ function drawChild(){
   $("#childLast").textContent = last ? `Last change: ${kindLabel(last.kind)} ${fmt(last.pence)}` : "Finish a job to start saving";
   $("#childWeek").innerHTML = weekCard(d);
 
-  const active = d.chores.filter(c => c.active);
-  $("#childChores").innerHTML = active.length
-    ? active.map(c => childChoreCard(d, c)).join("")
-    : `<div class="card empty">No jobs yet. A grown-up can add some.</div>`;
+  const todo = childTodo(d);
+  $("#childChores").innerHTML = todo.length
+    ? todo.map(c => childChoreCard(d, c)).join("")
+    : `<div class="card empty">${d.chores.some(c => c.active) ? "All done for now 🎉" : "No jobs yet. A grown-up can add some."}</div>`;
 
   const pend = d.pending.slice().sort((a, b) => a.date - b.date);
   $("#childPending").innerHTML = pend.length ? pend.map(s => `
