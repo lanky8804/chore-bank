@@ -8,4 +8,4 @@ export const firebaseConfig = {
 
 // Public key for web push (Firebase console > Project settings > Cloud Messaging > Web Push certificates).
 // Leave empty to hide the notification buttons.
-export const vapidKey = "";
+export const vapidKey = "BBZLBvpiRp9_M3MKEuxIK_wJs6lWMBpg1X5TddbMYtj1Oox3jrlJB7H0GUIs3M8Fl-TsU_xT7GZtc4ObQADZDyE";
