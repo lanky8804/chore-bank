@@ -1,8 +1,9 @@
 {
   "firestore": { "rules": "firestore.rules" },
+  "functions": [{ "source": "functions", "codebase": "default", "ignore": ["node_modules", "test.js"] }],
   "hosting": {
     "public": ".",
-    "ignore": ["firebase.json", "firestore.rules", "tests/**", "node_modules/**", "**/.*", "*.md"]
+    "ignore": ["firebase.json", "firestore.rules", "functions/**", ".github/**", "tests/**", "node_modules/**", "**/.*", "*.md"]
   },
   "emulators": {
     "auth": { "port": 9099 },

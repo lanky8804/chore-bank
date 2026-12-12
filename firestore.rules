@@ -43,6 +43,18 @@ service cloud.firestore {
       allow update, delete: if isParent();
     }
 
+    // ---- Phones/iPads that want notifications (read only by the server functions) ----
+    match /devices/{token} {
+      allow create, update: if isMember()
+        && request.resource.data.keys().hasOnly(['token', 'role', 'uid', 'updatedAt'])
+        && request.resource.data.token == token
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == (isParent() ? 'parent' : 'child')
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow read: if false;
+    }
+
     // ---- Chores: parents manage, the child only reads ----
     match /chores/{id} {
       allow read: if isMember();

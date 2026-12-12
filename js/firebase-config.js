@@ -5,3 +5,7 @@ export const firebaseConfig = {
   projectId: "chore-bank-d1089",
   appId: "1:245945014172:web:1aabaab66482deb6a99a59"
 };
+
+// Public key for web push (Firebase console > Project settings > Cloud Messaging > Web Push certificates).
+// Leave empty to hide the notification buttons.
+export const vapidKey = "";

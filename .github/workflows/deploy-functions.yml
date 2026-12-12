@@ -1,0 +1,27 @@
+# Deploys the notification functions and the security rules to Firebase.
+# Runs on a push that changes them, or by hand: Actions tab > Deploy to Firebase > Run workflow.
+name: Deploy to Firebase
+on:
+  push:
+    branches: [main]
+    paths: ["functions/**", "firestore.rules", "firebase.json", ".github/workflows/deploy-functions.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install function dependencies
+        run: npm install --prefix functions --omit=dev
+      - name: Check the helper code
+        run: npm test --prefix functions
+      - name: Sign in to Google
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Deploy functions and rules
+        run: npx --yes firebase-tools@latest deploy --only functions,firestore:rules --project chore-bank-d1089 --non-interactive

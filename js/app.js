@@ -13,7 +13,8 @@ import {
   collection, doc, onSnapshot, query, where, setDoc, addDoc, updateDoc, deleteDoc, getDocs,
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js";
+import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
+import { firebaseConfig, vapidKey } from "./firebase-config.js";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -176,6 +177,62 @@ function startParent(){
   }, err => { d.family = "denied"; render(); }));
 }
 
+/* ---------- Push notifications ----------
+   The child's iPad registers as "child" (reminders). A parent's own phone registers as "parent" (approvals).
+   A parent signed in on the child's iPad is never registered, so the iPad only ever gets child reminders. */
+const pushState = {supported: false, token: null, busy: false};
+const isStandalone = () => window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+async function initPush(){
+  try {
+    pushState.supported = !!vapidKey && "serviceWorker" in navigator && "Notification" in window && await isSupported();
+  } catch (e) { pushState.supported = false; }
+  [childS, parentS].forEach(S => { if (S.user) registerPush(S, false).catch(() => {}); });
+  render();
+}
+const pushRole = S => S === childS ? "child" : (childS.user ? null : "parent");
+// asked = true when called from a button tap (the only time iOS lets us ask permission)
+async function registerPush(S, asked){
+  const role = pushRole(S);
+  if (!pushState.supported || !role || !S.user) return false;
+  if (Notification.permission === "denied") return false;
+  if (Notification.permission !== "granted") {
+    if (!asked) return false;
+    if (await Notification.requestPermission() !== "granted") { render(); return false; }
+  }
+  const reg = await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.ready;
+  const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
+  if (!token) return false;
+  await setDoc(doc(S.db, "devices", token), {token, role, uid: S.user.uid, updatedAt: serverTimestamp()});
+  pushState.token = token;
+  localStorage.setItem("cb-push-" + role, "1");
+  return true;
+}
+async function unregisterPush(S){ // when a parent signs out on their own phone
+  try {
+    const t = pushState.token;
+    if (t) await deleteDoc(doc(S.db, "devices", t));
+    localStorage.removeItem("cb-push-parent");
+  } catch (e) { /* best effort */ }
+}
+const pushOn = role => pushState.supported && Notification.permission === "granted" && localStorage.getItem("cb-push-" + role) === "1";
+async function enablePush(S){
+  if (!isStandalone()) { toast("First add this app to the Home Screen, then open it from there.", true); return; }
+  try {
+    const ok = await registerPush(S, true);
+    toast(ok ? "Notifications are on" : "Notifications were not allowed", !ok);
+  } catch (e) { console.warn("Push", e); toast("Could not turn on notifications.", true); }
+  render();
+}
+function pushCard(S, who){
+  if (!pushState.supported) return "";
+  if (!isStandalone()) return `<div class="card"><b>🔔 Notifications</b><p class="muted">To get ${who}, tap Share, then <b>Add to Home Screen</b>, and open the app from there.</p></div>`;
+  if (Notification.permission === "denied") return `<div class="card"><b>🔔 Notifications are blocked</b><p class="muted">Turn them on in Settings → Notifications → Chore Bank on this device.</p></div>`;
+  const role = S === childS ? "child" : "parent";
+  if (pushOn(role)) return `<div class="card"><b>🔔 Notifications are on</b><p class="muted">This device will get ${who}.</p></div>`;
+  return `<div class="card"><b>🔔 Get ${who}</b><p class="muted">Tap the button, then choose Allow.</p><button class="primary" data-act="${role === "child" ? "enablePushChild" : "enablePushParent"}">Turn on notifications</button></div>`;
+}
+
 /* ---------- App state ---------- */
 let view = null;            // welcome | signin | child | parent
 let signinRole = "parent";
@@ -310,7 +367,7 @@ function drawChild(){
     $("#childLast").textContent = "";
     $("#childWeek").innerHTML = `<div class="card empty">This iPad is not linked to the family account. Ask a grown-up to open Parent → Settings and link it.</div>`;
     $("#childChores").innerHTML = $("#childPending").innerHTML = $("#childHist").innerHTML = "";
-    sync.textContent = "";
+    sync.textContent = ""; $("#childPush").innerHTML = "";
     return;
   }
   if (d.pairing !== "linked") {
@@ -318,7 +375,7 @@ function drawChild(){
     $("#childLast").textContent = "";
     $("#childWeek").innerHTML = `<div class="card"><b>Waiting to be linked</b><p class="muted">A grown-up needs to open <b>Parent → Settings</b> and tap <b>Link as child's iPad</b>. This only happens once.</p></div>`;
     $("#childChores").innerHTML = $("#childPending").innerHTML = $("#childHist").innerHTML = "";
-    sync.textContent = "";
+    sync.textContent = ""; $("#childPush").innerHTML = "";
     return;
   }
   $("#childBal").textContent = fmt(balance(d));
@@ -341,6 +398,7 @@ function drawChild(){
   const hist = d.ledger.slice(-5).reverse();
   $("#childHist").innerHTML = hist.length ? histRows(hist) : `<div class="empty">No money yet.</div>`;
   sync.textContent = navigator.onLine ? "" : "Offline. Anything you send will go through when the internet is back.";
+  $("#childPush").innerHTML = pushCard(childS, "reminders when jobs are due");
 }
 
 function submitDone(chore, photo){
@@ -471,6 +529,8 @@ function settingsTab(d, unlinked){
       <div class="muted">Signed in as ${esc(parentS.user.email || "")}</div>
       <div class="muted">Parents: ${f.parents.length} · Child's iPad: ${f.childUid ? "linked" : "not linked yet"}</div>
     </div>
+    <h2>Notifications</h2>
+    ${childS.user ? `<div class="card"><p class="muted">Approval alerts are set up on your own phone, not on the child's iPad. Open Chore Bank on your phone, sign in, and turn them on in Settings.</p></div>` : (pushCard(parentS, "an alert when a chore needs approving") || `<div class="card"><p class="muted">Notifications are not available yet.</p></div>`)}
     <h2>This device</h2>
     <div class="card">${device}</div>`;
 }
@@ -655,6 +715,7 @@ async function doSignin(){
 
 async function parentSignOut(){
   closeModal();
+  if (!childS.user) await unregisterPush(parentS); // own phone: stop alerts once signed out
   await signOut(parentS.auth);
   view = childS.user ? "child" : "welcome";
   if (childS.user) toast("Parent area locked");
@@ -706,6 +767,8 @@ document.addEventListener("click", async e => {
       if (c) updateDoc(doc(parentS.db, "chores", id), {active: !c.active}).catch(reportErr);
       break;
     }
+    case "enablePushChild": enablePush(childS); break;
+    case "enablePushParent": enablePush(parentS); break;
     case "approve": approve(id); break;
     case "reject": reject(id); break;
   }
@@ -736,8 +799,10 @@ if (configured) {
       if (user) (S === childS ? startChild : startParent)();
     }
     resetIdle();
+    if (user) registerPush(S, false).catch(() => {}); // refresh the token if notifications were already allowed
     render();
   }));
+  initPush();
 
   // Midnight and Monday roll-over: refresh what is "today" and what counts as "this week".
   const rollover = () => {

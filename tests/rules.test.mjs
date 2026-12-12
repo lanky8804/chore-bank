@@ -117,6 +117,17 @@ await t("first user can create the family, only as sole parent", async () => {
 await t("after set-up nobody else can re-create the family", () => assertFails(setDoc(doc(env.authenticatedContext("zed").firestore(), "config/family"), { parents: ["zed"], childUid: null })));
 await t("parent cannot remove themselves", () => assertFails(updateDoc(doc(env.authenticatedContext("eve").firestore(), "config/family"), { parents: [] })));
 
+console.log("Notification devices");
+await reset();
+const dev = (o = {}) => ({ token: "tok1", role: "child", uid: "kid", updatedAt: serverTimestamp(), ...o });
+await t("child can register its own device as child", () => assertSucceeds(setDoc(doc(kid(), "devices/tok1"), dev())));
+await t("child cannot register as a parent device", () => assertFails(setDoc(doc(kid(), "devices/tok2"), dev({ token: "tok2", role: "parent" }))));
+await t("parent registers as parent only", async () => { await assertSucceeds(setDoc(doc(mum(), "devices/tok3"), dev({ token: "tok3", role: "parent", uid: "mum" }))); await assertFails(setDoc(doc(mum(), "devices/tok4"), dev({ token: "tok4", role: "child", uid: "mum" }))); });
+await t("cannot register for someone else or mismatched token", async () => { await assertFails(setDoc(doc(kid(), "devices/tok5"), dev({ token: "tok5", uid: "mum" }))); await assertFails(setDoc(doc(kid(), "devices/tok6"), dev({ token: "other" }))); });
+await t("stranger cannot register a device", () => assertFails(setDoc(doc(stranger(), "devices/tok7"), dev({ token: "tok7", uid: "eve" }))));
+await t("nobody can read devices", async () => { await assertFails(getDoc(doc(kid(), "devices/tok1"))); await assertFails(getDocs(collection(mum(), "devices"))); });
+await t("owner can delete own device, others cannot", async () => { await assertFails(deleteDoc(doc(mum(), "devices/tok1"))); await assertSucceeds(deleteDoc(doc(kid(), "devices/tok1"))); });
+
 console.log(`\n${pass} passed, ${fail} failed`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);
