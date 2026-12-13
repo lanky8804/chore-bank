@@ -77,3 +77,8 @@ button.small{padding:9px 12px;font-size:15px}
 .stars{display:flex;justify-content:space-around;font-size:26px;margin:4px 0 8px}
 .stars .star{filter:grayscale(1);opacity:.45}
 .stars .star.on{filter:none;opacity:1}
+.wkhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.wkfoot{display:flex;justify-content:space-between;font-size:15px;font-weight:600}
+.wrow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+.wrow b{font-size:18px;white-space:nowrap}
+.wdiv{height:1px;background:var(--line);margin:10px 0 8px}

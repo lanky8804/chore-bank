@@ -14,8 +14,8 @@ import {
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
-import { firebaseConfig, vapidKey } from "./firebase-config.js?v=7";
-const VERSION = "v7 (savings goal)";
+import { firebaseConfig, vapidKey } from "./firebase-config.js?v=8";
+const VERSION = "v8 (week card design)";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -218,7 +218,7 @@ async function registerPush(S, asked){
       if (await Notification.requestPermission() !== "granted") { render(); return false; }
     }
     step = "service worker";
-    const reg = await navigator.serviceWorker.register("sw.js?v=7", {updateViaCache: "none"});
+    const reg = await navigator.serviceWorker.register("sw.js?v=8", {updateViaCache: "none"});
     await navigator.serviceWorker.ready;
     step = "push token";
     const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
@@ -347,17 +347,34 @@ function barHtml(st){
   const g = st.total ? st.done / st.total * 100 : 0, r = st.total ? st.missed / st.total * 100 : 0;
   return `<div class="bar"><span style="width:${g}%"></span><span class="miss" style="width:${r}%"></span></div>`;
 }
+// Child home: big "still to earn", small "possible", bar, then done (green) and missed (red) under it.
 function weekCard(d){
   const st = weekTotals(d);
-  const stat = (label, amount, cls) => `<div class="stat"><b class="${cls || ""}">${fmt(amount)}</b><span>${label}</span></div>`;
+  return `<div class="card">
+    <div class="muted">This week · resets on Monday</div>
+    <div class="wkhead"><div class="wk">${fmt(st.left)} <span>still to earn</span></div><div class="muted">${fmt(st.total)} possible</div></div>
+    ${barHtml(st)}
+    <div class="wkfoot"><span class="good">${fmt(st.done)} done</span>${st.missed > 0 ? `<span class="bad">${fmt(st.missed)} missed</span>` : "<span></span>"}</div>
+  </div>`;
+}
+
+// Parent Balance tab: one line per figure (they add up), the missed chore names, and last week in a line at the bottom.
+function weekCardParent(d){
+  const st = weekTotals(d), last = weekStats(d, addDays(startOfWeek(new Date()), -7));
+  const row = (label, amount, cls, extra) => `<div class="wrow"><div><span class="${cls || ""}">${label}</span>${extra ? `<div class="muted ${cls || ""}" style="font-size:13px">${extra}</div>` : ""}</div><b class="${cls || ""}">${fmt(amount)}</b></div>`;
+  const names = st.missedList.map(m => `${esc(m.icon || "⭐")} ${esc(m.name)} (${esc(m.when)})`).join(", ");
   return `<div class="card">
     <div class="muted">This week · resets on Monday</div>
     ${barHtml(st)}
-    <div class="stats">
-      ${stat("Possible", st.total)}${stat("Done", st.done, "good")}${stat("Missed", st.missed, st.missed ? "bad" : "")}${stat("Still to earn", st.left)}
-    </div>
+    ${row("Possible to earn", st.total)}
+    ${row("Earned (approved + waiting)", st.done, "good")}
+    ${row("Missed", st.missed, st.missed ? "bad" : "", names)}
+    ${row("Still to earn", st.left)}
+    <div class="wdiv"></div>
+    <div class="muted">Last week: earned ${fmt(last.done)} · missed ${fmt(last.missed)} of ${fmt(last.total)}</div>
   </div>`;
 }
+
 /* ---------- Savings goal ---------- */
 function goalCard(d, forParent){
   const g = d.goal;
@@ -377,19 +394,6 @@ function goalCard(d, forParent){
   </div>`;
 }
 
-function compareCard(d){
-  const thisMon = startOfWeek(new Date()), lastMon = addDays(thisMon, -7);
-  const block = (title, st) => `
-    <div style="margin-top:12px"><b>${title}</b>
-      ${barHtml(st)}
-      <div class="muted"><span class="good">Earned ${fmt(st.done)}</span> · <span class="bad">Missed ${fmt(st.missed)}</span></div>
-      ${st.missedList.length ? `<div class="muted" style="margin-top:4px">Missed: ${st.missedList.map(m => `${esc(m.icon || "⭐")} ${esc(m.name)} (${esc(m.when)})`).join(", ")}</div>` : ""}
-    </div>`;
-  return `<div class="card"><div class="muted">Earned or missed</div>
-    ${block("Last week", weekStats(d, lastMon))}
-    ${block("This week so far", weekStats(d, thisMon))}
-  </div>`;
-}
 
 // The child's to-do list only holds chores due today that have not been sent yet
 // (or were rejected and can be tried again). Sent ones move to "Waiting for a grown-up".
@@ -531,9 +535,7 @@ function balanceTab(d){
       <button class="danger" data-act="zero">Set to £0</button>
     </div>
     <h2>This week</h2>
-    ${weekCard(d)}
-    <h2>Last week vs this week</h2>
-    ${compareCard(d)}
+    ${weekCardParent(d)}
     <h2>Latest changes</h2>
     <div class="card">${recent || '<div class="empty">Nothing yet.</div>'}</div>`;
 }
