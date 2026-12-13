@@ -1,4 +1,4 @@
-// sw-version 6
+// sw-version 7
 // Shows push notifications sent by the Cloud Functions, and opens the app when one is tapped.
 // (No Firebase library needed here: the functions send plain data messages.)
 self.addEventListener("install", () => self.skipWaiting());

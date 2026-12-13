@@ -129,6 +129,33 @@ await t("stranger cannot register a device", () => assertFails(setDoc(doc(strang
 await t("nobody can read devices", async () => { await assertFails(getDoc(doc(kid(), "devices/tok1"))); await assertFails(getDocs(collection(mum(), "devices"))); });
 await t("owner can delete own device, others cannot", async () => { await assertFails(deleteDoc(doc(mum(), "devices/tok1"))); await assertSucceeds(deleteDoc(doc(kid(), "devices/tok1"))); });
 
+console.log("Savings goal");
+await reset();
+const goal = { name: "Battle pass", icon: "🎮", pence: 800 };
+await t("child can read goal but not change or delete it", async () => {
+  await env.withSecurityRulesDisabled(async ctx => setDoc(doc(ctx.firestore(), "config/goal"), goal));
+  await assertSucceeds(getDoc(doc(kid(), "config/goal")));
+  await assertFails(setDoc(doc(kid(), "config/goal"), { ...goal, pence: 1 }));
+  await assertFails(deleteDoc(doc(kid(), "config/goal")));
+});
+await t("stranger cannot read goal", () => assertFails(getDoc(doc(stranger(), "config/goal"))));
+await t("parent can set, change and validate goal", async () => {
+  await assertSucceeds(setDoc(doc(mum(), "config/goal"), { ...goal, pence: 900 }));
+  await assertFails(setDoc(doc(mum(), "config/goal"), { ...goal, pence: -5 }));
+  await assertFails(setDoc(doc(mum(), "config/goal"), { ...goal, extra: 1 }));
+});
+await t("child cannot redeem", () => assertFails(setDoc(doc(kid(), "ledger/r"), { kind: "redeem", pence: -900, note: "x", date: serverTimestamp(), subId: null })));
+await t("parent redeem must match price and clear the goal", async () => {
+  const m = mum();
+  let b = writeBatch(m); b.set(doc(m, "ledger/r1"), { kind: "redeem", pence: -900, note: "Battle pass", date: serverTimestamp(), subId: null });
+  await assertFails(b.commit()); // goal not cleared
+  b = writeBatch(m); b.set(doc(m, "ledger/r2"), { kind: "redeem", pence: -100, note: "x", date: serverTimestamp(), subId: null }); b.delete(doc(m, "config/goal"));
+  await assertFails(b.commit()); // wrong amount
+  b = writeBatch(m); b.set(doc(m, "ledger/r3"), { kind: "redeem", pence: -900, note: "Battle pass", date: serverTimestamp(), subId: null }); b.delete(doc(m, "config/goal"));
+  await assertSucceeds(b.commit());
+});
+await t("redeem with no goal is refused", () => assertFails(setDoc(doc(mum(), "ledger/r4"), { kind: "redeem", pence: -900, note: "x", date: serverTimestamp(), subId: null })));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);

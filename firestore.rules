@@ -32,6 +32,17 @@ service cloud.firestore {
         && (request.resource.data.childUid == null || request.resource.data.childUid is string);
     }
 
+    // ---- The one savings goal: everyone linked can see it, only parents change it ----
+    match /config/goal {
+      allow read: if isMember();
+      allow create, update: if isParent()
+        && request.resource.data.keys().hasOnly(['name', 'icon', 'pence'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 60
+        && request.resource.data.icon is string && request.resource.data.icon.size() <= 16
+        && request.resource.data.pence is int && request.resource.data.pence > 0;
+      allow delete: if isParent();
+    }
+
     // ---- "Please link me" requests from a newly signed-in account ----
     match /pairing/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || isParent());
@@ -71,10 +82,14 @@ service cloud.firestore {
       allow read: if isMember();
       allow create: if isParent()
         && request.resource.data.keys().hasOnly(['kind', 'pence', 'note', 'date', 'subId'])
-        && request.resource.data.kind in ['earn', 'add', 'take', 'zero', 'adjust']
+        && request.resource.data.kind in ['earn', 'add', 'take', 'zero', 'adjust', 'redeem']
         && request.resource.data.pence is int
         && request.resource.data.note is string && request.resource.data.note.size() <= 200
-        && request.resource.data.date == request.time;
+        && request.resource.data.date == request.time
+        // Redeeming takes exactly the goal's price off, and the goal is cleared in the same batch.
+        && (request.resource.data.kind != 'redeem'
+            || (request.resource.data.pence == -get(/databases/$(database)/documents/config/goal).data.pence
+                && !existsAfter(/databases/$(database)/documents/config/goal)));
       allow update, delete: if false;
     }
 

@@ -14,8 +14,8 @@ import {
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
-import { firebaseConfig, vapidKey } from "./firebase-config.js?v=6";
-const VERSION = "v6 (missed money)";
+import { firebaseConfig, vapidKey } from "./firebase-config.js?v=7";
+const VERSION = "v7 (savings goal)";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -66,7 +66,7 @@ function slotLabel(slot){
 }
 
 /* ---------- Data helpers (all take a session's data object) ---------- */
-const blank = () => ({family: undefined, pairing: null, chores: [], ledger: [], recent: [], pending: [], loaded: {}, error: null, errs: {}});
+const blank = () => ({goal: null, family: undefined, pairing: null, chores: [], ledger: [], recent: [], pending: [], loaded: {}, error: null, errs: {}});
 const subsOf = d => { const m = new Map(); d.recent.concat(d.pending).forEach(s => m.set(s.id, s)); return [...m.values()]; };
 const subId = (choreId, slot) => choreId + "_" + slot;
 const findSub = (d, choreId, slot) => subsOf(d).find(s => s.id === subId(choreId, slot));
@@ -95,7 +95,7 @@ function weekStats(d, mon){
 }
 const weekTotals = d => weekStats(d, startOfWeek(new Date()));
 
-const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected"}[k] || k);
+const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected", redeem: "Redeemed"}[k] || k);
 function parsePence(str){
   const n = parseFloat(String(str).replace(",", "."));
   return isNaN(n) || n <= 0 ? 0 : Math.round(n * 100);
@@ -148,6 +148,7 @@ function listenData(S){
     d.error = Object.values(d.errs)[0] || null; render();
   }, fail(S, key));
   S.unsubs.push(
+    onSnapshot(doc(db, "config", "goal"), snap => { d.goal = snap.exists() ? snap.data() : null; render(); }, fail(S, "goal")),
     watch("chores", collection(db, "chores")),
     watch("ledger", collection(db, "ledger")),
     watch("recent", query(collection(db, "subs"), where("date", ">=", weekStart))),
@@ -217,7 +218,7 @@ async function registerPush(S, asked){
       if (await Notification.requestPermission() !== "granted") { render(); return false; }
     }
     step = "service worker";
-    const reg = await navigator.serviceWorker.register("sw.js?v=6", {updateViaCache: "none"});
+    const reg = await navigator.serviceWorker.register("sw.js?v=7", {updateViaCache: "none"});
     await navigator.serviceWorker.ready;
     step = "push token";
     const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
@@ -348,14 +349,34 @@ function barHtml(st){
 }
 function weekCard(d){
   const st = weekTotals(d);
+  const stat = (label, amount, cls) => `<div class="stat"><b class="${cls || ""}">${fmt(amount)}</b><span>${label}</span></div>`;
   return `<div class="card">
     <div class="muted">This week · resets on Monday</div>
-    <div class="wk">${fmt(st.left)} <span>still to earn</span></div>
     ${barHtml(st)}
-    <div class="muted">${fmt(st.total)} possible this week · ${fmt(st.done)} marked done</div>
-    ${st.missed > 0 ? `<div class="bad" style="margin-top:6px"><b>${fmt(st.missed)}</b> missed so far</div>` : ""}
+    <div class="stats">
+      ${stat("Possible", st.total)}${stat("Done", st.done, "good")}${stat("Missed", st.missed, st.missed ? "bad" : "")}${stat("Still to earn", st.left)}
+    </div>
   </div>`;
 }
+/* ---------- Savings goal ---------- */
+function goalCard(d, forParent){
+  const g = d.goal;
+  if (!g) return "";
+  const bal = balance(d);
+  const pct = Math.max(0, Math.min(100, Math.round(bal / g.pence * 100)));
+  const toGo = Math.max(0, g.pence - bal);
+  const stars = [25, 50, 75, 100].map(n => `<span class="star ${pct >= n ? "on" : ""}">${pct >= n ? "⭐" : "☆"}</span>`).join("");
+  return `<div class="card goal">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div class="ico">${esc(g.icon || "🎯")}</div>
+      <div class="info"><b>Saving for ${esc(g.name)}</b><div class="muted">${fmt(g.pence)}</div></div>
+    </div>
+    <div class="bar" style="margin-top:14px"><span style="width:${pct}%"></span></div>
+    <div class="stars">${stars}</div>
+    <div class="${toGo ? "muted" : "good"}" style="text-align:center;font-size:16px">${toGo ? `<b>${fmt(toGo)}</b> to go` : (forParent ? "Enough saved. Ready to redeem." : "You have enough! Ask a grown-up 🎉")}</div>
+  </div>`;
+}
+
 function compareCard(d){
   const thisMon = startOfWeek(new Date()), lastMon = addDays(thisMon, -7);
   const block = (title, st) => `
@@ -427,6 +448,7 @@ function drawChild(){
   $("#childBal").textContent = fmt(balance(d));
   const last = d.ledger[d.ledger.length - 1];
   $("#childLast").textContent = last ? `Last change: ${kindLabel(last.kind)} ${fmt(last.pence)}` : "Finish a job to start saving";
+  $("#childGoal").innerHTML = goalCard(d, false);
   $("#childWeek").innerHTML = weekCard(d);
 
   const todo = childTodo(d);
@@ -489,6 +511,7 @@ function drawParent(){
   if (tab === "chores") body.innerHTML = choresTab(d);
   if (tab === "review") body.innerHTML = reviewTab(d);
   if (tab === "hist") body.innerHTML = historyTab(d);
+  if (tab === "goal") body.innerHTML = goalTab(d);
   if (tab === "set") body.innerHTML = settingsTab(d, unlinked);
   if (d.error && d.error !== "permission-denied") body.insertAdjacentHTML("afterbegin", `<div class="card bad">Connection problem (${esc(d.error)}). Retrying…</div>`);
 }
@@ -547,6 +570,16 @@ function reviewTab(d){
         <button class="good-btn" data-act="approve" data-id="${esc(s.id)}">Approve</button>
       </div>
     </div>`).join("");
+}
+
+function goalTab(d){
+  const g = d.goal;
+  if (!g) return `<div class="card"><b>Savings goal</b><p class="muted">Pick one thing to save for. The child sees a progress bar and stars on the home screen.</p>
+    <button class="primary" data-act="setGoal">Set a goal</button></div>`;
+  const enough = balance(d) >= g.pence;
+  return `${goalCard(d, true)}
+    <button class="${enough ? "good-btn" : ""}" data-act="redeemGoal" style="width:100%;margin-bottom:10px" ${enough ? "" : "disabled"}>${enough ? "Redeem: take " + fmt(g.pence) + " off the balance" : "Redeem (needs " + fmt(g.pence - balance(d)) + " more)"}</button>
+    <div class="btns" style="grid-template-columns:1fr 1fr"><button data-act="setGoal">Change goal</button><button class="danger" data-act="removeGoal">Remove goal</button></div>`;
 }
 
 function historyTab(d){
@@ -699,6 +732,38 @@ function openChoreModal(id){
   };
 }
 
+function openGoalModal(){
+  const g = parentS.data.goal || {name: "", icon: "🎯", pence: 0};
+  openModal(parentS.data.goal ? "Change goal" : "Set a goal",
+    `<div class="field"><label>What is it?</label><input type="text" id="gName" value="${esc(g.name)}" placeholder="e.g. Battle pass" maxlength="60"></div>
+     <div class="field"><label>Picture (an emoji)</label><input type="text" id="gIcon" value="${esc(g.icon)}" maxlength="4"></div>
+     <div class="field"><label>Price (£)</label><input type="number" inputmode="decimal" step="0.01" min="0.01" id="gAmt" value="${g.pence ? (g.pence / 100).toFixed(2) : ""}" placeholder="0.00"></div>`,
+    "Save goal",
+    () => {
+      const name = $("#gName").value.trim(), pence = parsePence($("#gAmt").value);
+      if (!name) { $("#mErr").textContent = "Say what the goal is."; return false; }
+      if (!pence) { $("#mErr").textContent = "Enter a price above £0."; return false; }
+      setDoc(doc(parentS.db, "config", "goal"), {name, icon: $("#gIcon").value.trim() || "🎯", pence}).catch(reportErr);
+      toast("Goal saved");
+      return true;
+    });
+}
+function openRedeemModal(){
+  const d = parentS.data, g = d.goal;
+  if (!g || balance(d) < g.pence) { toast("Not enough saved yet", true); return; }
+  openModal("Redeem " + g.name,
+    `<p class="muted">This takes ${fmt(g.pence)} off the balance (${fmt(balance(d))} now), adds it to the history, and clears the goal.</p>`,
+    "Redeem",
+    () => {
+      const db = parentS.db, b = writeBatch(db);
+      b.set(doc(collection(db, "ledger")), {kind: "redeem", pence: -g.pence, note: g.name, date: serverTimestamp(), subId: null});
+      b.delete(doc(db, "config", "goal"));
+      b.commit().then(() => toast("Redeemed: " + g.name)).catch(reportErr);
+      return true;
+    });
+  $("#mOk").className = "good-btn";
+}
+
 /* ---------- Approvals ---------- */
 async function approve(id){
   const s = parentS.data.pending.find(x => x.id === id);
@@ -819,6 +884,9 @@ document.addEventListener("click", async e => {
     }
     case "enablePushChild": enablePush(childS); break;
     case "enablePushParent": enablePush(parentS); break;
+    case "setGoal": openGoalModal(); break;
+    case "redeemGoal": openRedeemModal(); break;
+    case "removeGoal": parentS.data.goal && deleteDoc(doc(parentS.db, "config", "goal")).then(() => toast("Goal removed")).catch(reportErr); break;
     case "approve": approve(id); break;
     case "reject": reject(id); break;
   }
