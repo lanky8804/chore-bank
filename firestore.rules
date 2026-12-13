@@ -59,7 +59,7 @@ service cloud.firestore {
     match /chores/{id} {
       allow read: if isMember();
       allow create, update: if isParent()
-        && request.resource.data.keys().hasOnly(['name', 'icon', 'pence', 'photo', 'active', 'schedule', 'days'])
+        && request.resource.data.keys().hasOnly(['name', 'icon', 'pence', 'photo', 'active', 'schedule', 'days', 'createdAt'])
         && request.resource.data.name is string && request.resource.data.name.size() > 0
         && request.resource.data.pence is int && request.resource.data.pence > 0
         && request.resource.data.schedule in ['daily', 'weekly', 'custom'];

@@ -84,6 +84,7 @@ await t("parent cannot backdate or use fractional pence", async () => {
   await assertFails(setDoc(doc(mum(), "ledger/fr"), { kind: "add", pence: 1.5, note: "", date: serverTimestamp(), subId: null }));
 });
 await t("parent cannot edit ledger", () => assertFails(updateDoc(doc(mum(), "ledger/seed"), { pence: 1 })));
+await t("parent can create a chore with createdAt", () => assertSucceeds(setDoc(doc(mum(), "chores/ca"), { name: "New", icon: "⭐", pence: 75, photo: false, active: true, schedule: "daily", days: [], createdAt: serverTimestamp() })));
 await t("parent can manage chores", async () => {
   await assertSucceeds(setDoc(doc(mum(), "chores/n"), { name: "New", icon: "⭐", pence: 75, photo: false, active: true, schedule: "custom", days: [1, 3] }));
   await assertSucceeds(updateDoc(doc(mum(), "chores/n"), { pence: 80 }));

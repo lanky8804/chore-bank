@@ -13,8 +13,9 @@ h2{font-size:18px;margin:26px 0 10px}
 .bigbal .sub{font-size:14px;opacity:.85}
 .wk{font-size:34px;font-weight:800;margin:4px 0}
 .wk span{font-size:16px;font-weight:600;color:var(--muted)}
-.bar{height:10px;background:#e6ecf5;border-radius:99px;overflow:hidden;margin:10px 0 8px}
-.bar span{display:block;height:100%;background:var(--good);border-radius:99px}
+.bar{display:flex;height:10px;background:#e6ecf5;border-radius:99px;overflow:hidden;margin:10px 0 8px}
+.bar span{display:block;height:100%;background:var(--good)}
+.bar span.miss{background:var(--bad)}
 .chore{display:flex;align-items:center;gap:14px}
 .ico{width:58px;height:58px;border-radius:16px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-size:30px;flex:0 0 auto}
 .info{flex:1;min-width:0}

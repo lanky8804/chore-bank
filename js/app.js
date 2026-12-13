@@ -14,8 +14,8 @@ import {
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
-import { firebaseConfig, vapidKey } from "./firebase-config.js?v=5";
-const VERSION = "v5 (notification errors)";
+import { firebaseConfig, vapidKey } from "./firebase-config.js?v=6";
+const VERSION = "v6 (missed money)";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -32,14 +32,13 @@ function startOfWeek(d){
   return x;
 }
 function parseYMD(s){ const [y, m, d] = s.slice(1).split("-").map(Number); return new Date(y, m - 1, d); }
-function weekDates(){
-  const mon = startOfWeek(new Date());
-  return [0,1,2,3,4,5,6].map(i => { const d = new Date(mon); d.setDate(mon.getDate() + i); return d; });
-}
-function slotsThisWeek(c){
-  if (c.schedule === "weekly") return ["W" + ymd(startOfWeek(new Date()))];
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function addDays(d, n){ const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+// The slots a chore has in the week that starts on Monday `mon`: [{slot, end}] where end is the last day it can be done.
+function slotsOfWeek(c, mon){
+  if (c.schedule === "weekly") return [{slot: "W" + ymd(mon), end: addDays(mon, 6), weekly: true}];
   const days = c.schedule === "daily" ? [0,1,2,3,4,5,6] : (c.days || []);
-  return weekDates().filter((d, i) => days.includes(i)).map(d => "D" + ymd(d));
+  return days.map(i => addDays(mon, i)).map(date => ({slot: "D" + ymd(date), end: date}));
 }
 function todaySlot(c){
   const now = new Date();
@@ -73,21 +72,36 @@ const subId = (choreId, slot) => choreId + "_" + slot;
 const findSub = (d, choreId, slot) => subsOf(d).find(s => s.id === subId(choreId, slot));
 const slotDone = (d, choreId, slot) => { const s = findSub(d, choreId, slot); return !!s && s.status !== "rejected"; };
 const balance = d => d.ledger.reduce((a, e) => a + e.pence, 0);
-function weekTotals(d){
-  let total = 0, left = 0;
-  d.chores.filter(c => c.active).forEach(c => slotsThisWeek(c).forEach(sl => {
-    total += c.pence;
-    if (!slotDone(d, c.id, sl)) left += c.pence;
-  }));
-  return {total, left};
+/* A slot is "missed" once its day has passed without the chore being sent (waiting or approved counts as sent).
+   A weekly chore is only missed once the whole week is over. Chores are not counted before the day they were created.
+   This is only for showing the child and parents what was not earned: it never touches the ledger or balance. */
+function weekStats(d, mon){
+  const today = startOfDay(new Date());
+  let done = 0, missed = 0, future = 0;
+  const missedList = [];
+  d.chores.filter(c => c.active).forEach(c => {
+    const born = c.createdAt ? startOfDay(c.createdAt) : null;
+    slotsOfWeek(c, mon).forEach(x => {
+      if (born && x.end < born) return;
+      if (slotDone(d, c.id, x.slot)) done += c.pence;
+      else if (x.end < today) {
+        missed += c.pence;
+        missedList.push({name: c.name, icon: c.icon, pence: c.pence,
+          when: x.weekly ? "weekly job" : x.end.toLocaleDateString("en-GB", {weekday: "short"})});
+      } else future += c.pence;
+    });
+  });
+  return {done, missed, left: future, total: done + missed + future, missedList};
 }
+const weekTotals = d => weekStats(d, startOfWeek(new Date()));
+
 const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected"}[k] || k);
 function parsePence(str){
   const n = parseFloat(String(str).replace(",", "."));
   return isNaN(n) || n <= 0 ? 0 : Math.round(n * 100);
 }
 const toDate = v => (v && v.toDate ? v.toDate() : v instanceof Date ? v : new Date());
-const mapDoc = s => { const x = s.data({serverTimestamps: "estimate"}); if (x.date) x.date = toDate(x.date); if (x.requestedAt) x.requestedAt = toDate(x.requestedAt); return {id: s.id, ...x}; };
+const mapDoc = s => { const x = s.data({serverTimestamps: "estimate"}); if (x.date) x.date = toDate(x.date); if (x.requestedAt) x.requestedAt = toDate(x.requestedAt); if (x.createdAt) x.createdAt = toDate(x.createdAt); return {id: s.id, ...x}; };
 
 /* ---------- Firebase sessions ---------- */
 const configured = !String(firebaseConfig.apiKey).startsWith("YOUR_");
@@ -126,7 +140,7 @@ const fail = (S, key = "x") => err => {
 function listenData(S){
   const d = S.data, db = S.db;
   S.weekKey = ymd(startOfWeek(new Date()));
-  const weekStart = Timestamp.fromDate(startOfWeek(new Date()));
+  const weekStart = Timestamp.fromDate(addDays(startOfWeek(new Date()), -7)); // last week too, for the comparison
   const watch = (key, ref) => onSnapshot(ref, snap => {
     d[key] = snap.docs.map(mapDoc);
     if (key === "ledger") d.ledger.sort((a, b) => a.date - b.date);
@@ -203,7 +217,7 @@ async function registerPush(S, asked){
       if (await Notification.requestPermission() !== "granted") { render(); return false; }
     }
     step = "service worker";
-    const reg = await navigator.serviceWorker.register("sw.js?v=5", {updateViaCache: "none"});
+    const reg = await navigator.serviceWorker.register("sw.js?v=6", {updateViaCache: "none"});
     await navigator.serviceWorker.ready;
     step = "push token";
     const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
@@ -328,15 +342,31 @@ function draw(){
 }
 
 /* ---------- Child view ---------- */
+function barHtml(st){
+  const g = st.total ? st.done / st.total * 100 : 0, r = st.total ? st.missed / st.total * 100 : 0;
+  return `<div class="bar"><span style="width:${g}%"></span><span class="miss" style="width:${r}%"></span></div>`;
+}
 function weekCard(d){
-  const {total, left} = weekTotals(d);
-  const done = total - left;
-  const pct = total ? Math.round(done / total * 100) : 0;
+  const st = weekTotals(d);
   return `<div class="card">
     <div class="muted">This week · resets on Monday</div>
-    <div class="wk">${fmt(left)} <span>still to earn</span></div>
-    <div class="bar"><span style="width:${pct}%"></span></div>
-    <div class="muted">${fmt(total)} possible this week · ${fmt(done)} marked done</div>
+    <div class="wk">${fmt(st.left)} <span>still to earn</span></div>
+    ${barHtml(st)}
+    <div class="muted">${fmt(st.total)} possible this week · ${fmt(st.done)} marked done</div>
+    ${st.missed > 0 ? `<div class="bad" style="margin-top:6px"><b>${fmt(st.missed)}</b> missed so far</div>` : ""}
+  </div>`;
+}
+function compareCard(d){
+  const thisMon = startOfWeek(new Date()), lastMon = addDays(thisMon, -7);
+  const block = (title, st) => `
+    <div style="margin-top:12px"><b>${title}</b>
+      ${barHtml(st)}
+      <div class="muted"><span class="good">Earned ${fmt(st.done)}</span> · <span class="bad">Missed ${fmt(st.missed)}</span></div>
+      ${st.missedList.length ? `<div class="muted" style="margin-top:4px">Missed: ${st.missedList.map(m => `${esc(m.icon || "⭐")} ${esc(m.name)} (${esc(m.when)})`).join(", ")}</div>` : ""}
+    </div>`;
+  return `<div class="card"><div class="muted">Earned or missed</div>
+    ${block("Last week", weekStats(d, lastMon))}
+    ${block("This week so far", weekStats(d, thisMon))}
   </div>`;
 }
 
@@ -479,6 +509,8 @@ function balanceTab(d){
     </div>
     <h2>This week</h2>
     ${weekCard(d)}
+    <h2>Last week vs this week</h2>
+    ${compareCard(d)}
     <h2>Latest changes</h2>
     <div class="card">${recent || '<div class="empty">Nothing yet.</div>'}</div>`;
 }
@@ -650,7 +682,7 @@ function openChoreModal(id){
       if (schedule === "custom" && !days.length) { $("#mErr").textContent = "Pick at least one day."; return false; }
       const data = {name, icon, pence, photo: $("#cPhoto").checked, schedule, days: schedule === "custom" ? days : []};
       if (c) updateDoc(doc(parentS.db, "chores", c.id), data).catch(reportErr);
-      else addDoc(collection(parentS.db, "chores"), {...data, active: true}).catch(reportErr);
+      else addDoc(collection(parentS.db, "chores"), {...data, active: true, createdAt: serverTimestamp()}).catch(reportErr);
       toast(c ? "Chore updated" : "Chore added");
       return true;
     });
