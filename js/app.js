@@ -14,8 +14,8 @@ import {
   writeBatch, serverTimestamp, Timestamp, arrayUnion
 } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 import { isSupported, getMessaging, getToken, deleteToken } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
-import { firebaseConfig, vapidKey } from "./firebase-config.js?v=8";
-const VERSION = "v8 (week card design)";
+import { firebaseConfig, vapidKey } from "./firebase-config.js?v=9";
+const VERSION = "v9 (layout fix)";
 
 const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const $ = s => document.querySelector(s);
@@ -75,12 +75,14 @@ const balance = d => d.ledger.reduce((a, e) => a + e.pence, 0);
 /* A slot is "missed" once its day has passed without the chore being sent (waiting or approved counts as sent).
    A weekly chore is only missed once the whole week is over. Chores are not counted before the day they were created.
    This is only for showing the child and parents what was not earned: it never touches the ledger or balance. */
+// Chores made before "missed" existed have no created date, so they count from the day it launched (13 Dec 2026).
+const MISSED_STARTS = new Date(2026, 11, 13);
 function weekStats(d, mon){
   const today = startOfDay(new Date());
   let done = 0, missed = 0, future = 0;
   const missedList = [];
   d.chores.filter(c => c.active).forEach(c => {
-    const born = c.createdAt ? startOfDay(c.createdAt) : null;
+    const born = startOfDay(c.createdAt || MISSED_STARTS);
     slotsOfWeek(c, mon).forEach(x => {
       if (born && x.end < born) return;
       if (slotDone(d, c.id, x.slot)) done += c.pence;
@@ -218,7 +220,7 @@ async function registerPush(S, asked){
       if (await Notification.requestPermission() !== "granted") { render(); return false; }
     }
     step = "service worker";
-    const reg = await navigator.serviceWorker.register("sw.js?v=8", {updateViaCache: "none"});
+    const reg = await navigator.serviceWorker.register("sw.js?v=9", {updateViaCache: "none"});
     await navigator.serviceWorker.ready;
     step = "push token";
     const token = await getToken(getMessaging(S.app), {vapidKey, serviceWorkerRegistration: reg});
@@ -347,14 +349,15 @@ function barHtml(st){
   const g = st.total ? st.done / st.total * 100 : 0, r = st.total ? st.missed / st.total * 100 : 0;
   return `<div class="bar"><span style="width:${g}%"></span><span class="miss" style="width:${r}%"></span></div>`;
 }
-// Child home: big "still to earn", small "possible", bar, then done (green) and missed (red) under it.
+// Child home: big "still to earn" left and "possible" right on one row, bar, then done (left) and missed (right).
+// Layout is inline so it still looks right if an older stylesheet is cached.
 function weekCard(d){
   const st = weekTotals(d);
   return `<div class="card">
     <div class="muted">This week · resets on Monday</div>
-    <div class="wkhead"><div class="wk">${fmt(st.left)} <span>still to earn</span></div><div class="muted">${fmt(st.total)} possible</div></div>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><div class="wk">${fmt(st.left)} <span>still to earn</span></div><div class="muted" style="white-space:nowrap">${fmt(st.total)} possible</div></div>
     ${barHtml(st)}
-    <div class="wkfoot"><span class="good">${fmt(st.done)} done</span>${st.missed > 0 ? `<span class="bad">${fmt(st.missed)} missed</span>` : "<span></span>"}</div>
+    <div style="display:flex;justify-content:space-between;gap:10px;font-size:15px;font-weight:600"><span class="good" style="font-size:15px">${fmt(st.done)} done</span>${st.missed > 0 ? `<span class="bad" style="font-size:15px">${fmt(st.missed)} missed</span>` : "<span></span>"}</div>
   </div>`;
 }
 
@@ -382,15 +385,19 @@ function goalCard(d, forParent){
   const bal = balance(d);
   const pct = Math.max(0, Math.min(100, Math.round(bal / g.pence * 100)));
   const toGo = Math.max(0, g.pence - bal);
-  const stars = [25, 50, 75, 100].map(n => `<span class="star ${pct >= n ? "on" : ""}">${pct >= n ? "⭐" : "☆"}</span>`).join("");
+  const stars = [25, 50, 75, 100].map(n => `<span class="star ${pct >= n ? "on" : ""}" style="${pct >= n ? "" : "filter:grayscale(1);opacity:.45"}">${pct >= n ? "⭐" : "☆"}</span>`).join("");
+  const msg = toGo ? `<b>${fmt(toGo)}</b> to go` : (forParent ? "Ready to redeem" : "You have enough! 🎉");
   return `<div class="card goal">
     <div style="display:flex;align-items:center;gap:12px">
-      <div class="ico">${esc(g.icon || "🎯")}</div>
-      <div class="info"><b>Saving for ${esc(g.name)}</b><div class="muted">${fmt(g.pence)}</div></div>
+      <div class="ico" style="width:46px;height:46px;font-size:24px">${esc(g.icon || "🎯")}</div>
+      <div style="flex:1;min-width:0;font-size:18px;font-weight:700">Saving for ${esc(g.name)}</div>
+      <div style="font-size:18px;font-weight:700;white-space:nowrap">${fmt(g.pence)}</div>
     </div>
     <div class="bar" style="margin-top:14px"><span style="width:${pct}%"></span></div>
-    <div class="stars">${stars}</div>
-    <div class="${toGo ? "muted" : "good"}" style="text-align:center;font-size:16px">${toGo ? `<b>${fmt(toGo)}</b> to go` : (forParent ? "Enough saved. Ready to redeem." : "You have enough! Ask a grown-up 🎉")}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div style="display:flex;gap:6px;font-size:24px">${stars}</div>
+      <div class="${toGo ? "muted" : "good"}" style="font-size:16px;text-align:right">${msg}</div>
+    </div>
   </div>`;
 }
 
