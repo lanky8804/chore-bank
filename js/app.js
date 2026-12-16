@@ -365,7 +365,14 @@ function weekCard(d){
 function weekCardParent(d){
   const st = weekTotals(d), last = weekStats(d, addDays(startOfWeek(new Date()), -7));
   const row = (label, amount, cls, extra) => `<div class="wrow"><div><span class="${cls || ""}">${label}</span>${extra ? `<div class="muted ${cls || ""}" style="font-size:13px">${extra}</div>` : ""}</div><b class="${cls || ""}">${fmt(amount)}</b></div>`;
-  const names = st.missedList.map(m => `${esc(m.icon || "⭐")} ${esc(m.name)} (${esc(m.when)})`).join(", ");
+  // Group missed slots by chore: one line each, e.g. "🤖 Daily Hoover (Mon, Tue)".
+  const groups = new Map();
+  st.missedList.forEach(m => {
+    const k = (m.icon || "⭐") + "|" + m.name;
+    if (!groups.has(k)) groups.set(k, {icon: m.icon || "⭐", name: m.name, days: []});
+    groups.get(k).days.push(m.when);
+  });
+  const names = [...groups.values()].map(g => `<div>${esc(g.icon)} ${esc(g.name)} (${g.days.map(esc).join(", ")})</div>`).join("");
   return `<div class="card">
     <div class="muted">This week · resets on Monday</div>
     ${barHtml(st)}
