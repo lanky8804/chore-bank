@@ -97,7 +97,7 @@ function weekStats(d, mon){
 }
 const weekTotals = d => weekStats(d, startOfWeek(new Date()));
 
-const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected", redeem: "Redeemed"}[k] || k);
+const kindLabel = k => ({earn: "Chore done", add: "Added", take: "Taken out", zero: "Set to £0", adjust: "Balance corrected", redeem: "Redeemed", denied: "Not approved"}[k] || k);
 function parsePence(str){
   const n = parseFloat(String(str).replace(",", "."));
   return isNaN(n) || n <= 0 ? 0 : Math.round(n * 100);
@@ -435,7 +435,12 @@ function childChoreCard(d, c){
 }
 
 function histRows(list){
-  return list.map(e => `
+  return list.map(e => e.kind === "denied" ? `
+    <div class="hist den">
+      <div><div class="n">${kindLabel(e.kind)}${e.note ? " · " + esc(e.note) : ""}</div>
+      <div class="muted">${shortDate(e.date)}</div></div>
+      <div class="a no">${fmt(e.missed || 0)} not paid</div>
+    </div>` : `
     <div class="hist">
       <div><div class="n">${kindLabel(e.kind)}${e.note ? " · " + esc(e.note) : ""}</div>
       <div class="muted">${shortDate(e.date)}</div></div>
@@ -464,7 +469,7 @@ function drawChild(){
     return;
   }
   $("#childBal").textContent = fmt(balance(d));
-  const last = d.ledger[d.ledger.length - 1];
+  const last = d.ledger.slice().reverse().find(e => e.kind !== "denied");
   $("#childLast").textContent = last ? `Last change: ${kindLabel(last.kind)} ${fmt(last.pence)}` : "Finish a job to start saving";
   $("#childGoal").innerHTML = goalCard(d, false);
   $("#childWeek").innerHTML = weekCard(d);
@@ -790,8 +795,13 @@ async function approve(id){
   try { await b.commit(); toast(`Approved: +${fmt(s.pence)}`); } catch (e) { reportErr(e); }
 }
 async function reject(id){
-  try { await updateDoc(doc(parentS.db, "subs", id), {status: "rejected", photo: null}); toast("Marked as not done"); }
-  catch (e) { reportErr(e); }
+  const s = parentS.data.pending.find(x => x.id === id);
+  if (!s) return;
+  const db = parentS.db, b = writeBatch(db);
+  b.update(doc(db, "subs", id), {status: "rejected", photo: null});
+  // Keep a permanent record so History can show it (a retry overwrites the submission). No money moves.
+  b.set(doc(collection(db, "ledger")), {kind: "denied", pence: 0, missed: s.pence, note: s.name, date: serverTimestamp(), subId: id});
+  try { await b.commit(); toast("Marked as not done"); } catch (e) { reportErr(e); }
 }
 
 /* ---------- Linking accounts ---------- */

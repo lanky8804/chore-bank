@@ -81,8 +81,12 @@ service cloud.firestore {
     match /ledger/{id} {
       allow read: if isMember();
       allow create: if isParent()
-        && request.resource.data.keys().hasOnly(['kind', 'pence', 'note', 'date', 'subId'])
-        && request.resource.data.kind in ['earn', 'add', 'take', 'zero', 'adjust', 'redeem']
+        && request.resource.data.keys().hasOnly(['kind', 'pence', 'note', 'date', 'subId', 'missed'])
+        && request.resource.data.kind in ['earn', 'add', 'take', 'zero', 'adjust', 'redeem', 'denied']
+        // A denial moves no money; it only records the amount that was not paid.
+        && ((request.resource.data.kind == 'denied')
+            ? (request.resource.data.pence == 0 && request.resource.data.missed is int && request.resource.data.missed > 0)
+            : !('missed' in request.resource.data))
         && request.resource.data.pence is int
         && request.resource.data.note is string && request.resource.data.note.size() <= 200
         && request.resource.data.date == request.time

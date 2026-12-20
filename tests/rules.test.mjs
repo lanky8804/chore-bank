@@ -83,6 +83,13 @@ await t("parent cannot backdate or use fractional pence", async () => {
   await assertFails(setDoc(doc(mum(), "ledger/bd"), { kind: "add", pence: 1, note: "", date: new Date("2020-01-01"), subId: null }));
   await assertFails(setDoc(doc(mum(), "ledger/fr"), { kind: "add", pence: 1.5, note: "", date: serverTimestamp(), subId: null }));
 });
+await t("parent can log a denial (£0 move) but not with money or bad fields", async () => {
+  await assertSucceeds(setDoc(doc(mum(), "ledger/den1"), { kind: "denied", pence: 0, missed: 50, note: "Make bed", date: serverTimestamp(), subId: "x" }));
+  await assertFails(setDoc(doc(mum(), "ledger/den2"), { kind: "denied", pence: 50, missed: 50, note: "n", date: serverTimestamp(), subId: "x" }));
+  await assertFails(setDoc(doc(mum(), "ledger/den3"), { kind: "denied", pence: 0, note: "n", date: serverTimestamp(), subId: "x" }));
+  await assertFails(setDoc(doc(mum(), "ledger/den4"), { kind: "add", pence: 5, missed: 50, note: "n", date: serverTimestamp(), subId: null }));
+});
+await t("child cannot log a denial", () => assertFails(setDoc(doc(kid(), "ledger/den5"), { kind: "denied", pence: 0, missed: 50, note: "n", date: serverTimestamp(), subId: "x" })));
 await t("parent cannot edit ledger", () => assertFails(updateDoc(doc(mum(), "ledger/seed"), { pence: 1 })));
 await t("parent can create a chore with createdAt", () => assertSucceeds(setDoc(doc(mum(), "chores/ca"), { name: "New", icon: "⭐", pence: 75, photo: false, active: true, schedule: "daily", days: [], createdAt: serverTimestamp() })));
 await t("parent can manage chores", async () => {
